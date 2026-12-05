@@ -1,4 +1,6 @@
 import {
+  ADMIN_REMOVAL_REASON,
+  ADMIN_REMOVAL_REASON_PREFIX,
   APPOINTMENT_COLOR_ADOPTION,
   APPOINTMENT_COLOR_FOSTER,
   APPOINTMENT_COLOR_ORIENTATION,
@@ -135,8 +137,15 @@ export function isSelfDropReason(reason: string | null | undefined) {
   return Boolean(reason && reason.startsWith(SELF_DROP_REASON_PREFIX));
 }
 
+export function isAdminRemovalReason(reason: string | null | undefined) {
+  return reason === ADMIN_REMOVAL_REASON || Boolean(reason?.startsWith(ADMIN_REMOVAL_REASON_PREFIX));
+}
+
 export function normalizeDropReason(reason: string | null | undefined) {
   if (!reason) return "";
+  if (reason.startsWith(ADMIN_REMOVAL_REASON_PREFIX)) {
+    return reason.slice(ADMIN_REMOVAL_REASON_PREFIX.length);
+  }
   if (reason.startsWith(ON_LEAVE_DROP_REASON_PREFIX)) {
     return reason.slice(ON_LEAVE_DROP_REASON_PREFIX.length).trim();
   }

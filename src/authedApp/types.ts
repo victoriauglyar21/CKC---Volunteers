@@ -71,6 +71,7 @@ export type ProfileRecord = {
   emergency_contact_name: string | null;
   emergency_contact_phone: string | null;
   status: string | null;
+  volunteer_inactive_at?: string | null;
   joined_at: string | null;
   lead_started_at?: string | null;
   internal_notes: string | null;
@@ -95,6 +96,7 @@ export type VolunteerRow = {
   emergency_contact_name: string | null;
   emergency_contact_phone: string | null;
   status: string | null;
+  volunteer_inactive_at?: string | null;
   internal_notes: string | null;
   interests: string[] | null;
   training_completed: boolean | null;

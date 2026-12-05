@@ -23,3 +23,9 @@ Apply the signup approval migrations to the hosted database. In **Authentication
 Set `RESEND_API_KEY`, `VOLUNTEER_REQUEST_FROM` (an address on a verified Resend sending domain), and `VOLUNTEER_APP_URL` (the existing app URL) in Supabase Edge Function secrets. Deploy `request-volunteer-access` and `approve-volunteer-access` using `supabase functions deploy <function-name> --no-verify-jwt`. The approval function authorizes the organizer through the database before sending email. [Resend sending domains](https://resend.com/docs/dashboard/domains/introduction)
 
 Visitors select **New volunteer? Request access** above the sign-in form at the existing app link. Each new request emails `volunteer@coloradokittyco.org` and appears under **All Volunteers → Access requests** for the primary organizer. Approving sends the applicant an email with a link directly to `/create-account`. They use the approved email address, choose a password, and confirm their email. If the approval email fails, the organizer can choose **Retry email** from the request list. Accounts that already exist can continue to sign in.
+
+## Volunteer inactivity emails
+
+The `send-volunteer-inactivity-emails` Edge Function uses the same Resend API key and sender as signup emails. Deploy it with `--no-verify-jwt` so it can authenticate the scheduled job using `VOLUNTEER_INACTIVITY_EMAIL_JOB_SECRET`.
+
+Before applying the notification migration, store that same job secret in Vault as `volunteer_inactivity_email_job_secret` and the deployed function URL as `volunteer_inactivity_email_url`. Work is queued when a volunteer becomes inactive and uses the email on their sign-in account.

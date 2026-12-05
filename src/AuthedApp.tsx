@@ -16,6 +16,8 @@ import AppLoader from "./components/AppLoader";
 import VolunteerSignupRequests from "./components/VolunteerSignupRequests";
 import { assignmentRequest } from "./authedApp/services/assignmentRequest";
 import {
+  ADMIN_REMOVAL_REASON,
+  ADMIN_REMOVAL_REASON_PREFIX,
   APPOINTMENT_COLOR_ADOPTION,
   APPOINTMENT_COLOR_FOSTER,
   APPOINTMENT_COLOR_ORIENTATION,
@@ -113,6 +115,7 @@ import {
   getShiftDayStart,
   getShiftPeriodLabel,
   getWeekStart,
+  isAdminRemovalReason,
   isAdminRole,
   isLeadAssignmentRole,
   isLeadRole,
@@ -133,6 +136,8 @@ import {
 } from "./authedApp/utils";
 
 const SHIFT_TEMPLATE_CACHE_KEY = "ckc:shift-templates";
+const VOLUNTEER_PROFILE_COLUMNS =
+  "id, full_name, preferred_name, pronouns, role, joined_at, date_of_birth, phone, emergency_contact_name, emergency_contact_phone, status, internal_notes, interests, training_completed, training_completed_at, notification_pref, created_at";
 const SHIFT_INSTANCE_CACHE_PREFIX = "ckc:shift-instances";
 const WEEK_ASSIGNMENTS_CACHE_PREFIX = "weekAssignments:";
 const RECURRING_ASSIGNMENT_BLACKOUT_DATES = new Set(["2026-07-08", "2026-07-09"]);
@@ -303,6 +308,11 @@ function toNotificationVolunteerRole(role: string | null | undefined): ProfileRo
 function isMissingLeadStartedAtColumnError(error: { message?: string; code?: string } | null | undefined) {
   const message = error?.message ?? "";
   return /lead_started_at/i.test(message) || /schema cache/i.test(message);
+}
+
+function isMissingVolunteerActivityColumnError(error: { message?: string; code?: string } | null) {
+  return (error?.code === "42703" || error?.code === "PGRST204") &&
+    /\bvolunteer_inactive_at\b/i.test(error.message ?? "");
 }
 
 function getShadowShiftSortMs(shiftInstance: {
@@ -918,6 +928,8 @@ export default function AuthedApp({ session, profile }: AuthedAppProps) {
   } | null>(null);
   const [showRemovePrompt, setShowRemovePrompt] = useState(false);
   const [removeTarget, setRemoveTarget] = useState<ShiftAssignmentDetail | null>(null);
+  const [removeReason, setRemoveReason] = useState("");
+  const [customRemoveReason, setCustomRemoveReason] = useState("");
   const [removeLoading, setRemoveLoading] = useState(false);
   const [removeMessage, setRemoveMessage] = useState("");
   const [showAssignmentNotes, setShowAssignmentNotes] = useState(false);
@@ -930,12 +942,14 @@ export default function AuthedApp({ session, profile }: AuthedAppProps) {
   const [volunteersLoading, setVolunteersLoading] = useState(false);
   const [volunteersMessage, setVolunteersMessage] = useState("");
   const [volunteers, setVolunteers] = useState<VolunteerRow[]>([]);
+  const [directoryActivityAvailable, setDirectoryActivityAvailable] = useState<boolean | null>(null);
+  const volunteerDirectoryRequestRef = useRef(0);
   const [myHoursSummary, setMyHoursSummary] = useState<VolunteerHoursSummary | null>(null);
   const [myHoursLoading, setMyHoursLoading] = useState(false);
   const [myHoursMessage, setMyHoursMessage] = useState("");
   const [volunteerSearchInput, setVolunteerSearchInput] = useState("");
   const [volunteerRoleFilter, setVolunteerRoleFilter] = useState<
-    "All" | "Admin" | "Lead" | "Regular Volunteer"
+    "All" | "Admin" | "Lead" | "Regular Volunteer" | "Inactive"
   >("All");
   const [assignVolunteerRoleFilter, setAssignVolunteerRoleFilter] = useState<
     "All" | "Admin" | "Lead" | "Regular Volunteer"
@@ -943,6 +957,9 @@ export default function AuthedApp({ session, profile }: AuthedAppProps) {
   const [assignVolunteerSearchInput, setAssignVolunteerSearchInput] = useState("");
   const [volunteerRecurringStatusById, setVolunteerRecurringStatusById] = useState<Record<string, boolean>>({});
   const [selectedVolunteer, setSelectedVolunteer] = useState<VolunteerRow | null>(null);
+  const [volunteerActivitySaving, setVolunteerActivitySaving] = useState(false);
+  const [volunteerActivityMessage, setVolunteerActivityMessage] = useState("");
+  const [volunteerInactivityReason, setVolunteerInactivityReason] = useState("");
   const [selectedVolunteerHours, setSelectedVolunteerHours] = useState<VolunteerHoursSummary | null>(null);
   const [selectedVolunteerHoursLoading, setSelectedVolunteerHoursLoading] = useState(false);
   const [selectedVolunteerHoursMessage, setSelectedVolunteerHoursMessage] = useState("");
@@ -1070,6 +1087,8 @@ export default function AuthedApp({ session, profile }: AuthedAppProps) {
   const baseDocumentTitleRef = useRef<string>("CKC Volunteers");
   const displayProfile = profileOverride ? { ...profile, ...profileOverride } : profile;
   const isAdminAccount = profile?.role === "Admin";
+  const profileActivityAvailable = profile?.volunteer_inactive_at !== undefined;
+  const volunteerActivityAvailable = directoryActivityAvailable ?? profileActivityAvailable;
   const canManageVolunteerLeadStatus =
     session.user.email?.trim().toLowerCase() === PRIMARY_ADMIN_EMAIL.toLowerCase();
   const canSeeVolunteerRecurringFlag = isAdminRole(displayProfile?.role);
@@ -2287,28 +2306,33 @@ export default function AuthedApp({ session, profile }: AuthedAppProps) {
   }, [displayProfile, profileForm, session.user.id]);
 
   const fetchVolunteers = useCallback(async () => {
+    const requestId = ++volunteerDirectoryRequestRef.current;
     setVolunteersLoading(true);
     setVolunteersMessage("");
-    const profilesSelectBase =
-      "id, full_name, preferred_name, pronouns, role, joined_at, date_of_birth, phone, emergency_contact_name, emergency_contact_phone, status, internal_notes, interests, training_completed, training_completed_at, notification_pref, created_at";
-    const profilesSelectWithLeadStartedAt =
-      "id, full_name, preferred_name, pronouns, role, joined_at, lead_started_at, date_of_birth, phone, emergency_contact_name, emergency_contact_phone, status, internal_notes, interests, training_completed, training_completed_at, notification_pref, created_at";
-    const [profilesWithLeadStartedAtResult, recurringResult] = await Promise.all([
-      supabase
-        .from("profiles")
-        .select(profilesSelectWithLeadStartedAt)
-        .order("joined_at", { ascending: false, nullsFirst: false }),
+    const loadProfiles = async (includeActivity: boolean) => {
+      const columns = includeActivity
+        ? `${VOLUNTEER_PROFILE_COLUMNS}, volunteer_inactive_at`
+        : VOLUNTEER_PROFILE_COLUMNS;
+      const load = (select: string) => {
+        const query = supabase
+          .from("profiles")
+          .select(select)
+          .order("joined_at", { ascending: false, nullsFirst: false });
+        return includeActivity && !isAdminAccount ? query.is("volunteer_inactive_at", null) : query;
+      };
+      const result = await load(`${columns}, lead_started_at`);
+      return isMissingLeadStartedAtColumnError(result.error) && !isMissingVolunteerActivityColumnError(result.error)
+        ? load(columns)
+        : result;
+    };
+    const [profilesWithActivityResult, recurringResult] = await Promise.all([
+      loadProfiles(true),
       supabase.from("recurring_assignments").select("volunteer_id"),
     ]);
 
-    const profilesResult =
-      profilesWithLeadStartedAtResult.error &&
-      isMissingLeadStartedAtColumnError(profilesWithLeadStartedAtResult.error)
-        ? await supabase
-        .from("profiles")
-        .select(profilesSelectBase)
-            .order("joined_at", { ascending: false, nullsFirst: false })
-        : profilesWithLeadStartedAtResult;
+    const activityMissing = isMissingVolunteerActivityColumnError(profilesWithActivityResult.error);
+    const profilesResult = activityMissing ? await loadProfiles(false) : profilesWithActivityResult;
+    if (requestId !== volunteerDirectoryRequestRef.current) return;
 
     if (profilesResult.error || !profilesResult.data) {
       setVolunteers([]);
@@ -2318,6 +2342,7 @@ export default function AuthedApp({ session, profile }: AuthedAppProps) {
       return;
     }
 
+    setDirectoryActivityAvailable(!activityMissing);
     setVolunteers(profilesResult.data as unknown as VolunteerRow[]);
     const recurringRows = recurringResult.data;
     const recurringStatusMap: Record<string, boolean> = {};
@@ -2328,7 +2353,7 @@ export default function AuthedApp({ session, profile }: AuthedAppProps) {
     });
     setVolunteerRecurringStatusById(recurringStatusMap);
     setVolunteersLoading(false);
-  }, []);
+  }, [isAdminAccount]);
 
   const fetchVolunteerHoursSummary = useCallback(async (volunteerId: string) => {
     // Fetch every page so long-serving volunteers are not capped by the API row limit.
@@ -2580,7 +2605,7 @@ export default function AuthedApp({ session, profile }: AuthedAppProps) {
         })
         .eq("id", selectedVolunteer.id)
         .select(
-          "id, full_name, preferred_name, pronouns, role, joined_at, lead_started_at, date_of_birth, phone, emergency_contact_name, emergency_contact_phone, status, internal_notes, interests, training_completed, training_completed_at, notification_pref, created_at",
+          `${VOLUNTEER_PROFILE_COLUMNS}, lead_started_at${volunteerActivityAvailable ? ", volunteer_inactive_at" : ""}`,
         )
         .single();
 
@@ -2627,8 +2652,48 @@ export default function AuthedApp({ session, profile }: AuthedAppProps) {
       );
       setVolunteerLeadStatusSaving(false);
     },
-    [canManageVolunteerLeadStatus, selectedVolunteer, session.user.id, today],
+    [canManageVolunteerLeadStatus, selectedVolunteer, session.user.id, today, volunteerActivityAvailable],
   );
+
+  const handleVolunteerActivityChange = async () => {
+    if (!isAdminAccount || !volunteerActivityAvailable || !selectedVolunteer ||
+      selectedVolunteer.role === "Admin" || volunteerActivitySaving) {
+      return;
+    }
+    const volunteerId = selectedVolunteer.id;
+    const makeInactive = !selectedVolunteer.volunteer_inactive_at;
+    const reason = makeInactive ? volunteerInactivityReason.trim() : "";
+    setVolunteerActivitySaving(true);
+    setVolunteerActivityMessage("");
+    try {
+      const { data, error } = await supabase.rpc("set_volunteer_inactive", {
+        target_volunteer_id: volunteerId,
+        make_inactive: makeInactive,
+        ...(reason ? { inactivity_reason: reason } : {}),
+      });
+      if (error) {
+        setVolunteerActivityMessage(error.message);
+        return;
+      }
+      const inactiveAt = data as string | null;
+      setVolunteers((current) =>
+        current.map((volunteer) =>
+          volunteer.id === volunteerId ? { ...volunteer, volunteer_inactive_at: inactiveAt } : volunteer,
+        ),
+      );
+      setSelectedVolunteer((current) =>
+        current?.id === volunteerId ? { ...current, volunteer_inactive_at: inactiveAt } : current,
+      );
+      setVolunteerRoleFilter(inactiveAt ? "Inactive" : "All");
+      setVolunteerInactivityReason("");
+      setShowAddRecurring(false);
+      setRecurringEditId(null);
+    } catch {
+      setVolunteerActivityMessage("Unable to change volunteer status. Please try again.");
+    } finally {
+      setVolunteerActivitySaving(false);
+    }
+  };
 
   useEffect(() => {
     if (!showAssignVolunteer) return;
@@ -2875,10 +2940,13 @@ export default function AuthedApp({ session, profile }: AuthedAppProps) {
     );
     if (volunteerIds.length === 0) return;
 
-    const { data: profileRows, error: profilesError } = await supabase
+    const profileQuery = supabase
       .from("profiles")
       .select("id, role")
       .in("id", volunteerIds);
+    const { data: profileRows, error: profilesError } = await (
+      volunteerActivityAvailable ? profileQuery.is("volunteer_inactive_at", null) : profileQuery
+    );
 
     if (profilesError) {
       if (import.meta.env.DEV) {
@@ -2901,6 +2969,7 @@ export default function AuthedApp({ session, profile }: AuthedAppProps) {
     }[] = [];
 
     recurringAssignments.forEach((recurring) => {
+      if (!roleByVolunteerId.has(recurring.volunteer_id)) return;
       const template = templateById.get(recurring.template_id);
       if (!template || template.is_active === false) return;
       const startsOn = parseDateOnly(recurring.starts_on);
@@ -3091,6 +3160,7 @@ export default function AuthedApp({ session, profile }: AuthedAppProps) {
     fetchPersonalAssignments();
   }, [
     isAdminAccount,
+    volunteerActivityAvailable,
     templates,
     today,
     getRecurringIntervalWeeks,
@@ -3111,7 +3181,7 @@ export default function AuthedApp({ session, profile }: AuthedAppProps) {
       setRecurringMessage("Only admins can add or edit recurring shifts.");
       return;
     }
-    if (!selectedVolunteer) return;
+    if (!selectedVolunteer || selectedVolunteer.volunteer_inactive_at) return;
     setRecurringMessage("");
     if (!recurringForm.templateId) {
       setRecurringMessage("Select a shift template.");
@@ -3735,7 +3805,7 @@ export default function AuthedApp({ session, profile }: AuthedAppProps) {
   useEffect(() => {
     if (!showVolunteers) return;
     fetchVolunteers();
-  }, [showVolunteers, fetchVolunteers]);
+  }, [showVolunteers, fetchVolunteers, profileActivityAvailable]);
 
   useEffect(() => {
     fetchMyHoursSummary();
@@ -4111,17 +4181,22 @@ export default function AuthedApp({ session, profile }: AuthedAppProps) {
   }, [volunteers]);
   const filteredSortedVolunteers = useMemo(() => {
     const query = deferredVolunteerSearch.trim().toLowerCase();
+    const showInactive = isAdminAccount && volunteerRoleFilter === "Inactive";
     return sortedVolunteers.filter((volunteer) => {
-      if (volunteerRoleFilter !== "All" && volunteer.role !== volunteerRoleFilter) return false;
+      if (Boolean(volunteer.volunteer_inactive_at) !== showInactive) return false;
+      if (!showInactive && volunteerRoleFilter !== "All" && volunteer.role !== volunteerRoleFilter) {
+        return false;
+      }
       if (!query) return true;
       const fullName = (volunteer.full_name ?? "").toLowerCase();
       const preferredName = (volunteer.preferred_name ?? "").toLowerCase();
       return fullName.includes(query) || preferredName.includes(query);
     });
-  }, [deferredVolunteerSearch, sortedVolunteers, volunteerRoleFilter]);
+  }, [deferredVolunteerSearch, isAdminAccount, sortedVolunteers, volunteerRoleFilter]);
   const filteredAssignableVolunteers = useMemo(() => {
     const query = deferredAssignVolunteerSearch.trim().toLowerCase();
     return sortedVolunteers.filter((volunteer) => {
+      if (volunteer.volunteer_inactive_at) return false;
       if (assignVolunteerRoleFilter !== "All" && volunteer.role !== assignVolunteerRoleFilter) {
         return false;
       }
@@ -4817,9 +4892,7 @@ export default function AuthedApp({ session, profile }: AuthedAppProps) {
                     if (!assignment || !hasVolunteer) {
                       if (profile?.role === "Admin") {
                         if (assignment && hasOtherLabel) {
-                          setRemoveTarget(assignment);
-                          setRemoveMessage("");
-                          setShowRemovePrompt(true);
+                          openRemovePrompt(assignment);
                           return;
                         }
                         setAssignMessage("");
@@ -5778,6 +5851,10 @@ export default function AuthedApp({ session, profile }: AuthedAppProps) {
       setAssignMessage("Volunteer not found.");
       return;
     }
+    if (volunteer.volunteer_inactive_at) {
+      setAssignMessage("Reactivate this volunteer before assigning them a shift.");
+      return;
+    }
     assignInFlightRef.current = true;
     setAssignLoading(true);
     setAssignMessage("");
@@ -6273,8 +6350,21 @@ export default function AuthedApp({ session, profile }: AuthedAppProps) {
     refreshShiftViewsInBackground();
   };
 
+  const openRemovePrompt = (assignment: ShiftAssignmentDetail) => {
+    setRemoveTarget(assignment);
+    setRemoveReason("");
+    setCustomRemoveReason("");
+    setRemoveMessage("");
+    setShowRemovePrompt(true);
+  };
+
   const handleRemoveVolunteer = async () => {
-    if (!removeTarget) return;
+    if (!removeTarget || removeLoading) return;
+    const reason = removeReason === "other" ? customRemoveReason.trim() : removeReason;
+    if (removeReason === "other" && !reason) {
+      setRemoveMessage("Enter a removal reason or choose No reason.");
+      return;
+    }
     setRemoveLoading(true);
     setRemoveMessage("");
 
@@ -6283,7 +6373,7 @@ export default function AuthedApp({ session, profile }: AuthedAppProps) {
       .update({
         status: "dropped",
         dropped_at: new Date().toISOString(),
-        dropped_reason: "Removed by admin",
+        dropped_reason: reason ? `${ADMIN_REMOVAL_REASON_PREFIX}${reason}` : ADMIN_REMOVAL_REASON,
       })
       .eq("id", removeTarget.id);
 
@@ -6400,7 +6490,7 @@ export default function AuthedApp({ session, profile }: AuthedAppProps) {
         dropped_at: new Date().toISOString(),
         dropped_reason:
           profile?.role === "Admin"
-            ? "Removed by admin"
+            ? ADMIN_REMOVAL_REASON
             : `${SELF_DROP_REASON_PREFIX} ${dropReason.trim()}`,
       })
       .eq("id", dropTargetId);
@@ -7210,6 +7300,7 @@ export default function AuthedApp({ session, profile }: AuthedAppProps) {
   const handleModalBackdropClick = (event: ReactMouseEvent<HTMLDivElement>) => {
     if (event.target !== event.currentTarget) return;
     if (showAssignVolunteer && (assignInFlightRef.current || assignOtherLoading)) return;
+    if (showRemovePrompt && removeLoading) return;
     setShowMyShifts(false);
     setShowWeekGlance(false);
     setShowMonthDayDetails(false);
@@ -9105,6 +9196,7 @@ export default function AuthedApp({ session, profile }: AuthedAppProps) {
                               onClick={(event) => {
                                 event.stopPropagation();
                                 setVolunteerSearchInput(volunteerName);
+                                setVolunteerRoleFilter("All");
                                 setSelectedVolunteer(null);
                                 setShowVolunteers(true);
                               }}
@@ -9382,7 +9474,7 @@ export default function AuthedApp({ session, profile }: AuthedAppProps) {
                     const statusLabel =
                       request.status === "active"
                         ? "Your shift was approved!"
-                        : request.dropped_reason === "Removed by admin"
+                        : isAdminRemovalReason(request.dropped_reason)
                           ? `You Have Been Removed From ${shiftTitle}`
                           : isSelfDropReason(request.dropped_reason)
                             ? `You Left ${shiftTitle}`
@@ -9400,7 +9492,7 @@ export default function AuthedApp({ session, profile }: AuthedAppProps) {
                         <p className="notification-name">{statusLabel}</p>
                         {request.status === "dropped" &&
                         readableDropReason &&
-                        request.dropped_reason !== "Removed by admin" &&
+                        !isAdminRemovalReason(request.dropped_reason) &&
                         !isSelfDropReason(request.dropped_reason) ? (
                           <p className="notification-reason">{readableDropReason}</p>
                         ) : null}
@@ -9903,6 +9995,7 @@ export default function AuthedApp({ session, profile }: AuthedAppProps) {
                 className="appointment-note-icon-button"
                 type="button"
                 onClick={() => setShowRemovePrompt(false)}
+                disabled={removeLoading}
                 aria-label="Close"
                 title="Close"
               >
@@ -9930,6 +10023,35 @@ export default function AuthedApp({ session, profile }: AuthedAppProps) {
                 </span>{" "}
                 from this shift?
               </p>
+              {removeTarget?.volunteer?.id ? (
+                <>
+                  <label className="form-field">
+                    <span className="form-label">Reason (optional)</span>
+                    <select
+                      className="form-input"
+                      value={removeReason}
+                      onChange={(event) => setRemoveReason(event.target.value)}
+                      disabled={removeLoading}
+                    >
+                      <option value="">No reason</option>
+                      <option value="No call, no show">No call, no show</option>
+                      <option value="other">Other</option>
+                    </select>
+                  </label>
+                  {removeReason === "other" ? (
+                    <label className="form-field">
+                      <span className="form-label">Custom reason</span>
+                      <textarea
+                        className="form-input form-textarea"
+                        rows={2}
+                        value={customRemoveReason}
+                        onChange={(event) => setCustomRemoveReason(event.target.value)}
+                        disabled={removeLoading}
+                      />
+                    </label>
+                  ) : null}
+                </>
+              ) : null}
               {removeMessage ? (
                 <div className="error-banner">{removeMessage}</div>
               ) : null}
@@ -10036,8 +10158,7 @@ export default function AuthedApp({ session, profile }: AuthedAppProps) {
                   onClick={() => {
                     if (!notesTarget) return;
                     setShowAssignmentNotes(false);
-                    setRemoveTarget(notesTarget);
-                    setShowRemovePrompt(true);
+                    openRemovePrompt(notesTarget);
                   }}
                   aria-label="Remove volunteer"
                   title="Remove volunteer"
@@ -10066,6 +10187,7 @@ export default function AuthedApp({ session, profile }: AuthedAppProps) {
                     setSelectedVolunteer(null);
                     setShowAddRecurring(false);
                   }}
+                  disabled={volunteerActivitySaving}
                 >
                   Back
                 </button>
@@ -10099,6 +10221,47 @@ export default function AuthedApp({ session, profile }: AuthedAppProps) {
                       ) : null}
                     </div>
                   </div>
+
+                  {isAdminAccount && volunteerActivityAvailable && selectedVolunteer.role !== "Admin" ? (
+                    <div className="account-section">
+                      <div className="modal-row">
+                        <div>
+                          <p className="account-section-title">Volunteer status</p>
+                          <p className="volunteer-meta">
+                            {selectedVolunteer.volunteer_inactive_at ? "Inactive" : "Active"}
+                          </p>
+                        </div>
+                        <button
+                          className="account-button"
+                          type="button"
+                          disabled={volunteerActivitySaving}
+                          onClick={() => void handleVolunteerActivityChange()}
+                        >
+                          {volunteerActivitySaving
+                            ? "Saving..."
+                            : selectedVolunteer.volunteer_inactive_at
+                              ? "Reactivate"
+                              : "Mark inactive"}
+                        </button>
+                      </div>
+                      {!selectedVolunteer.volunteer_inactive_at ? (
+                        <label className="form-field">
+                          <span className="form-label">Reason to include in the email (optional)</span>
+                          <input
+                            className="form-input"
+                            type="text"
+                            maxLength={300}
+                            value={volunteerInactivityReason}
+                            onChange={(event) => setVolunteerInactivityReason(event.target.value)}
+                            disabled={volunteerActivitySaving}
+                          />
+                        </label>
+                      ) : null}
+                      {volunteerActivityMessage ? (
+                        <div className="error-banner" role="alert">{volunteerActivityMessage}</div>
+                      ) : null}
+                    </div>
+                  ) : null}
 
                   <div className="volunteer-recurring">
                     <p className="account-section-title">Volunteer profile</p>
@@ -10260,7 +10423,7 @@ export default function AuthedApp({ session, profile }: AuthedAppProps) {
                       <div className="volunteer-recurring-header">
                         <div className="recurring-title-actions">
                           <p className="account-section-title">Recurring shifts</p>
-                          {profile?.role === "Admin" ? (
+                          {isAdminAccount && !selectedVolunteer.volunteer_inactive_at ? (
                             <button
                               className="recurring-add-inline"
                               type="button"
@@ -10329,7 +10492,7 @@ export default function AuthedApp({ session, profile }: AuthedAppProps) {
                                         className="recurring-icon-button recurring-edit"
                                         type="button"
                                         onClick={() => handleRecurringEdit(recurring)}
-                                        disabled={recurringDeleteId === recurring.id}
+                                        disabled={recurringDeleteId === recurring.id || Boolean(selectedVolunteer.volunteer_inactive_at)}
                                         aria-label="Edit recurring shift"
                                         title="Edit recurring shift"
                                       >
@@ -10536,8 +10699,10 @@ export default function AuthedApp({ session, profile }: AuthedAppProps) {
               ) : null}
               {!selectedVolunteer ? (
                 <>
-                  {isAdminAccount && canManageVolunteerLeadStatus ? <VolunteerSignupRequests /> : null}
-                  <div className="volunteer-role-filters" role="tablist" aria-label="Volunteer role filters">
+                  {isAdminAccount && canManageVolunteerLeadStatus && volunteerRoleFilter !== "Inactive" ? (
+                    <VolunteerSignupRequests />
+                  ) : null}
+                  <div className="volunteer-role-filters" role="tablist" aria-label="Volunteer filters">
                     <button
                       className={`volunteer-role-filter ${
                         volunteerRoleFilter === "All" ? "active" : ""
@@ -10582,6 +10747,17 @@ export default function AuthedApp({ session, profile }: AuthedAppProps) {
                     >
                       Reg Volunteers
                     </button>
+                    {isAdminAccount ? (
+                      <button
+                        className={`volunteer-role-filter ${volunteerRoleFilter === "Inactive" ? "active" : ""}`}
+                        type="button"
+                        role="tab"
+                        aria-selected={volunteerRoleFilter === "Inactive"}
+                        onClick={() => setVolunteerRoleFilter("Inactive")}
+                      >
+                        Inactive Volunteers
+                      </button>
+                    ) : null}
                   </div>
                   <label className="form-field">
                     <span className="form-label">Search volunteers</span>
@@ -10595,8 +10771,19 @@ export default function AuthedApp({ session, profile }: AuthedAppProps) {
                   </label>
                 </>
               ) : null}
-              {filteredSortedVolunteers.length === 0 && !volunteersLoading && !selectedVolunteer ? (
-                <div className="empty-banner">No volunteers found.</div>
+              {filteredSortedVolunteers.length === 0 && !volunteersLoading && !volunteersMessage && !selectedVolunteer ? (
+                <div className="empty-banner">
+                  {volunteerRoleFilter === "Inactive"
+                    ? volunteerActivityAvailable
+                      ? "No inactive volunteers found."
+                      : "Inactive Volunteers is unavailable on the connected database."
+                    : "No volunteers found."}
+                  {volunteerRoleFilter === "Inactive" && !volunteerActivityAvailable ? (
+                    <button className="account-button" type="button" onClick={() => void fetchVolunteers()}>
+                      Retry
+                    </button>
+                  ) : null}
+                </div>
               ) : null}
               {filteredSortedVolunteers.length > 0 && !selectedVolunteer ? (
                 <div className="volunteers-list">
@@ -10622,6 +10809,8 @@ export default function AuthedApp({ session, profile }: AuthedAppProps) {
                         type="button"
                         onClick={() => {
                           setSelectedVolunteer(volunteer);
+                          setVolunteerActivityMessage("");
+                          setVolunteerInactivityReason("");
                           setShowAddRecurring(false);
                           setRecurringForm({ templateId: "", startsOn: "", endsOn: "", repeatEveryWeeks: "1" });
                           setRecurringDays([]);

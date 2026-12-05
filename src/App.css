@@ -3313,6 +3313,11 @@ html[data-theme="dark"] .shift-appointment-button:hover {
   font-weight: 700;
 }
 
+.volunteer-callout-reason {
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
 .volunteer-callout-main,
 .volunteer-callout-side {
   display: grid;

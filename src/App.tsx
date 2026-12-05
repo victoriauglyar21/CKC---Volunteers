@@ -10,8 +10,12 @@ const ProfileOnboarding = lazy(() => import("./ProfileOnboarding"));
 const NewUI = lazy(() => import("./NewUI"));
 
 type ThemeMode = "light" | "dark";
+type VolunteerAccess = {
+  userId: string;
+  status: "active" | "inactive" | "no-profile" | "unavailable";
+};
+
 const THEME_STORAGE_KEY = "ui-theme";
-const PROFILE_CACHE_PREFIX = "ckc:profile";
 
 function readStoredJson<T>(storageKey: string) {
   if (typeof window === "undefined") return null;
@@ -22,25 +26,6 @@ function readStoredJson<T>(storageKey: string) {
   } catch {
     return null;
   }
-}
-
-function writeStoredJson(storageKey: string, value: unknown) {
-  if (typeof window === "undefined") return;
-  try {
-    window.localStorage.setItem(storageKey, JSON.stringify(value));
-  } catch {
-    // Ignore cache write failures.
-  }
-}
-
-function getProfileCacheKey(userId: string) {
-  return `${PROFILE_CACHE_PREFIX}:${userId}`;
-}
-
-function readCachedProfile(userId: string | null | undefined) {
-  if (!userId) return null;
-  const cached = readStoredJson<ProfileRecord>(getProfileCacheKey(userId));
-  return cached?.id === userId ? cached : null;
 }
 
 function readStoredSupabaseSession() {
@@ -137,6 +122,33 @@ function LogoLoadingScreen({ visible }: { visible: boolean }) {
   );
 }
 
+function InactiveVolunteerNotice() {
+  const dialogRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    dialogRef.current?.focus();
+  }, []);
+
+  return (
+    <main className="auth-shell">
+      <div
+        ref={dialogRef}
+        className="auth-card"
+        role="alertdialog"
+        aria-modal="true"
+        aria-label="Volunteer account inactive"
+        aria-describedby="inactive-volunteer-message"
+        tabIndex={-1}
+      >
+        <p id="inactive-volunteer-message">
+          Our records indicate you have not volunteered in 3 weeks or more, to become an active
+          volunteer again please contact Victoria at 970-485-5211.
+        </p>
+      </div>
+    </main>
+  );
+}
+
 function hasAuthType(targetType: string) {
   if (typeof window === "undefined") return false;
   const searchParams = new URLSearchParams(window.location.search);
@@ -153,17 +165,16 @@ function replaceRoute(path: string) {
 
 function MainApp() {
   const [initialSession] = useState(() => readStoredSupabaseSession());
-  const [initialProfile] = useState(() => readCachedProfile(initialSession?.user.id));
   const [session, setSession] = useState<Session | null>(initialSession);
   const [loading, setLoading] = useState(!initialSession);
   const [passwordRecovery, setPasswordRecovery] = useState(false);
   const [profileLoading, setProfileLoading] = useState(false);
-  const [profileChecked, setProfileChecked] = useState(Boolean(initialProfile));
-  const [profile, setProfile] = useState<ProfileRecord | null>(initialProfile);
-  const [needsOnboarding, setNeedsOnboarding] = useState(
-    () => Boolean(initialProfile && !isProfileComplete(initialProfile)),
-  );
+  const [checkedProfileUserId, setCheckedProfileUserId] = useState<string | null>(null);
+  const [profile, setProfile] = useState<ProfileRecord | null>(null);
+  const [needsOnboarding, setNeedsOnboarding] = useState(false);
   const [profileMissing, setProfileMissing] = useState(false);
+  const [volunteerAccess, setVolunteerAccess] = useState<VolunteerAccess | null>(null);
+  const [volunteerAccessRetry, setVolunteerAccessRetry] = useState(0);
   const [startupOverlayMounted, setStartupOverlayMounted] = useState(true);
   const [startupOverlayVisible, setStartupOverlayVisible] = useState(true);
   const startupOverlayStartedAtRef = useRef(Date.now());
@@ -172,14 +183,18 @@ function MainApp() {
   const isCreateAccountRoute = routePath === "/create-account";
   const isCompleteProfileRoute = routePath === "/complete-profile";
   const useNewUi = isNewUiEnabled();
-  const hasUsableProfile = Boolean(profile);
+  const userId = session?.user.id;
+  const profileChecked = Boolean(userId && checkedProfileUserId === userId);
+  const hasUsableProfile = Boolean(profile && profile.id === userId);
+  const volunteerStatus = volunteerAccess?.userId === userId ? volunteerAccess?.status : undefined;
+  const isInactive = volunteerStatus === "inactive";
+  const canOpenApp = volunteerStatus === "active";
+  const canOpenOnboarding = canOpenApp || (volunteerStatus === "no-profile" && !hasUsableProfile);
+  const accessCheckFailed = volunteerStatus === "unavailable" ||
+    (volunteerStatus === "no-profile" && hasUsableProfile);
+  const isVerifiedAdmin = canOpenApp && profile?.role === "Admin";
 
   const handleSignedIn = useCallback((nextSession: Session) => {
-    setProfile(null);
-    setNeedsOnboarding(false);
-    setProfileMissing(false);
-    setProfileChecked(false);
-    setProfileLoading(true);
     setSession(nextSession);
   }, []);
 
@@ -253,27 +268,19 @@ function MainApp() {
     let mounted = true;
 
     const fetchProfile = async () => {
-      if (!session?.user) {
+      if (!userId) {
         setProfile(null);
         setNeedsOnboarding(false);
         setProfileMissing(false);
-        setProfileChecked(false);
+        setCheckedProfileUserId(null);
         setProfileLoading(false);
         return;
-      }
-      const cachedProfile = readCachedProfile(session.user.id);
-      if (cachedProfile && !profile) {
-        setProfile(cachedProfile);
-        setNeedsOnboarding(!isProfileComplete(cachedProfile));
-        setProfileChecked(true);
-      } else if (!profile) {
-        setProfileChecked(false);
       }
       setProfileLoading(true);
       const { data, error } = await supabase
         .from("profiles")
         .select("*")
-        .eq("id", session.user.id)
+        .eq("id", userId)
         .maybeSingle();
 
       if (!mounted) return;
@@ -282,7 +289,7 @@ function MainApp() {
         setProfile(null);
         setNeedsOnboarding(false);
         setProfileMissing(true);
-        setProfileChecked(true);
+        setCheckedProfileUserId(userId);
         setProfileLoading(false);
         return;
       }
@@ -291,7 +298,7 @@ function MainApp() {
         setProfile(null);
         setNeedsOnboarding(true);
         setProfileMissing(false);
-        setProfileChecked(true);
+        setCheckedProfileUserId(userId);
         setProfileLoading(false);
         goToCompleteProfile();
         return;
@@ -300,13 +307,12 @@ function MainApp() {
       const fetchedProfile = data as ProfileRecord;
       const profileComplete = isProfileComplete(fetchedProfile);
       setProfile(fetchedProfile);
-      writeStoredJson(getProfileCacheKey(session.user.id), fetchedProfile);
       setNeedsOnboarding(!profileComplete);
       setProfileMissing(false);
-      setProfileChecked(true);
+      setCheckedProfileUserId(userId);
 
       setProfileLoading(false);
-      if (!profileComplete) {
+      if (!profileComplete && !fetchedProfile.volunteer_inactive_at) {
         goToCompleteProfile();
         return;
       }
@@ -320,37 +326,89 @@ function MainApp() {
     return () => {
       mounted = false;
     };
-  }, [goToCompleteProfile, isCompleteProfileRoute, isCreateAccountRoute, isSignupRoute, session]);
+  }, [goToCompleteProfile, isCompleteProfileRoute, isCreateAccountRoute, isSignupRoute, session, userId]);
 
-  const willRenderNewUi =
-    !loading &&
-    !passwordRecovery &&
-    !!session &&
-    profileChecked &&
-    !profileMissing &&
-    hasUsableProfile &&
-    !needsOnboarding &&
-    useNewUi &&
-    canAccessNewUi(profile?.role);
+  useEffect(() => {
+    if (!userId || isVerifiedAdmin) return;
+    const controller = new AbortController();
+    let refreshing = false;
 
-  const willRenderAuthedApp =
-    !loading &&
-    !passwordRecovery &&
-    !!session &&
-    profileChecked &&
-    !profileMissing &&
-    hasUsableProfile &&
-    !needsOnboarding &&
-    !willRenderNewUi;
+    const setUnavailable = () => {
+      setVolunteerAccess((current) =>
+        current?.userId === userId && current.status === "inactive"
+          ? current
+          : { userId, status: "unavailable" },
+      );
+    };
+    const refreshVolunteerActivity = async () => {
+      if (refreshing || controller.signal.aborted) return;
+      refreshing = true;
+      let timedOut = false;
+      const request = new AbortController();
+      const abortRequest = () => request.abort();
+      controller.signal.addEventListener("abort", abortRequest, { once: true });
+      const timeout = window.setTimeout(() => {
+        timedOut = true;
+        request.abort();
+      }, 8000);
+      try {
+        const { data, error } = await supabase
+          .from("profiles")
+          .select("volunteer_inactive_at")
+          .eq("id", userId)
+          .abortSignal(request.signal)
+          .maybeSingle();
+        if (controller.signal.aborted) return;
+        if (timedOut || error || (data && data.volunteer_inactive_at === undefined)) {
+          setUnavailable();
+          return;
+        }
+        const status = data ? (data.volunteer_inactive_at ? "inactive" : "active") : "no-profile";
+        setVolunteerAccess((current) =>
+          current?.userId === userId &&
+            (current.status === status || (current.status === "inactive" && !data))
+            ? current
+            : { userId, status },
+        );
+        if (data) {
+          setProfile((current) =>
+            current?.id === userId && current.volunteer_inactive_at !== data.volunteer_inactive_at
+              ? { ...current, volunteer_inactive_at: data.volunteer_inactive_at }
+              : current,
+          );
+        }
+      } catch {
+        if (!controller.signal.aborted) setUnavailable();
+      } finally {
+        window.clearTimeout(timeout);
+        controller.signal.removeEventListener("abort", abortRequest);
+        refreshing = false;
+      }
+    };
+    const refreshWhenVisible = () => {
+      if (document.visibilityState !== "hidden") void refreshVolunteerActivity();
+    };
+
+    void refreshVolunteerActivity();
+    const intervalId = window.setInterval(refreshWhenVisible, 10_000);
+    window.addEventListener("focus", refreshWhenVisible);
+    window.addEventListener("online", refreshWhenVisible);
+    window.addEventListener("pageshow", refreshWhenVisible);
+    document.addEventListener("visibilitychange", refreshWhenVisible);
+    return () => {
+      controller.abort();
+      window.clearInterval(intervalId);
+      window.removeEventListener("focus", refreshWhenVisible);
+      window.removeEventListener("online", refreshWhenVisible);
+      window.removeEventListener("pageshow", refreshWhenVisible);
+      document.removeEventListener("visibilitychange", refreshWhenVisible);
+    };
+  }, [isVerifiedAdmin, userId, volunteerAccessRetry]);
 
   const showStartupLogo =
     loading ||
-    (!!session &&
-      (!profileChecked || profileLoading) &&
-      !hasUsableProfile &&
-      !profileMissing &&
-      !needsOnboarding &&
-      !passwordRecovery);
+    (!!session && (!volunteerStatus ||
+      (!passwordRecovery && (!profileChecked || (profileLoading && !hasUsableProfile)))));
 
   useEffect(() => {
     if (showStartupLogo) {
@@ -381,9 +439,13 @@ function MainApp() {
     };
   }, [showStartupLogo]);
 
+  if (session && isInactive) {
+    return <InactiveVolunteerNotice />;
+  }
+
   let content: ReactNode = null;
 
-  if (!loading && passwordRecovery) {
+  if (!loading && passwordRecovery && (!session || canOpenOnboarding)) {
     content = (
       <Auth
         resetOnly
@@ -407,7 +469,24 @@ function MainApp() {
     content = <div style={{ padding: 16 }}>Oops Profile Not Found</div>;
   }
 
-  if (!loading && !passwordRecovery && session && profileChecked && !profileMissing && needsOnboarding) {
+  if (!loading && session && accessCheckFailed && !content) {
+    content = (
+      <main className="auth-shell">
+        <div className="auth-card" role="alert">
+          <p>Unable to verify your volunteer status.</p>
+          <button className="auth-submit" type="button" onClick={() => {
+            setVolunteerAccess(null);
+            setVolunteerAccessRetry((attempt) => attempt + 1);
+          }}>
+            Try again
+          </button>
+        </div>
+      </main>
+    );
+  }
+
+  if (!loading && !passwordRecovery && session && profileChecked && !profileMissing &&
+      needsOnboarding && canOpenOnboarding && !content) {
     content = (
       <ProfileOnboarding
         userId={session.user.id}
@@ -420,6 +499,7 @@ function MainApp() {
         onComplete={(updated) => {
           setProfile(updated);
           setNeedsOnboarding(false);
+          setVolunteerAccessRetry((attempt) => attempt + 1);
           if (typeof window !== "undefined" && window.location.pathname === "/complete-profile") {
             window.history.replaceState({}, "", "/");
           }
@@ -433,26 +513,15 @@ function MainApp() {
     !passwordRecovery &&
     session &&
     profileChecked &&
-    !profileMissing &&
-    hasUsableProfile &&
-    !needsOnboarding &&
-    useNewUi &&
-    canAccessNewUi(profile?.role)
-  ) {
-    content = <NewUI session={session} profile={profile} />;
-  }
-
-  if (
-    !loading &&
-    !passwordRecovery &&
-    session &&
-    profileChecked &&
+    canOpenApp &&
     !profileMissing &&
     hasUsableProfile &&
     !needsOnboarding &&
     !content
   ) {
-    content = <AuthedApp session={session} profile={profile} />;
+    content = useNewUi && canAccessNewUi(profile?.role)
+      ? <NewUI session={session} profile={profile} />
+      : <AuthedApp session={session} profile={profile} />;
   }
 
   return (
