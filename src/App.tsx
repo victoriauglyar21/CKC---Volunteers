@@ -412,6 +412,11 @@ function MainApp() {
       <ProfileOnboarding
         userId={session.user.id}
         initialProfile={profile}
+        onCancel={async () => {
+          await signOutSafely("local");
+          replaceRoute("/signin");
+          setSession(null);
+        }}
         onComplete={(updated) => {
           setProfile(updated);
           setNeedsOnboarding(false);

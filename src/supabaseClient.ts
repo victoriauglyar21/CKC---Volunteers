@@ -31,10 +31,12 @@ function clearStoredAuthSession() {
   }
 }
 
-export async function signOutSafely() {
-  const globalResult = await supabase.auth.signOut();
-  if (!globalResult.error) {
-    return { error: null };
+export async function signOutSafely(scope: "global" | "local" = "global") {
+  if (scope === "global") {
+    const globalResult = await supabase.auth.signOut();
+    if (!globalResult.error) {
+      return { error: null };
+    }
   }
 
   const localResult = await supabase.auth.signOut({ scope: "local" });

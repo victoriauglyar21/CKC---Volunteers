@@ -4416,6 +4416,8 @@ html[data-theme="dark"] .range-mode-select {
 
 .form-actions {
   display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
   justify-content: flex-end;
 }
 
@@ -4435,6 +4437,10 @@ html[data-theme="dark"] .range-mode-select {
 .primary-button:disabled {
   opacity: 0.6;
   cursor: not-allowed;
+}
+
+.primary-button--secondary {
+  background: transparent;
 }
 
 .primary-button:not(:disabled):hover {

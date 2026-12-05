@@ -6,6 +6,7 @@ import { supabase } from "./supabaseClient";
 type Props = {
   userId: string;
   initialProfile: ProfileRecord | null;
+  onCancel: () => Promise<void>;
   onComplete: (profile: ProfileRecord) => void;
 };
 
@@ -48,7 +49,7 @@ function formatPhone(value: string) {
   return `${part1}-${part2}-${part3}`;
 }
 
-export default function ProfileOnboarding({ userId, initialProfile, onComplete }: Props) {
+export default function ProfileOnboarding({ userId, initialProfile, onCancel, onComplete }: Props) {
   const seed = initialProfile ?? { ...DEFAULT_PROFILE, id: userId };
   const storageKey = useMemo(() => `profile-onboarding-draft:${userId}`, [userId]);
   const [form, setForm] = useState(() => {
@@ -84,6 +85,7 @@ export default function ProfileOnboarding({ userId, initialProfile, onComplete }
     return { ...baseForm, ...(draft ?? {}) };
   });
   const [saving, setSaving] = useState(false);
+  const [canceling, setCanceling] = useState(false);
   const [message, setMessage] = useState("");
 
   const handleChange =
@@ -113,6 +115,7 @@ export default function ProfileOnboarding({ userId, initialProfile, onComplete }
 
   const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
+    if (saving || canceling) return;
     setMessage("");
 
     const errorMessage = validate();
@@ -200,6 +203,18 @@ export default function ProfileOnboarding({ userId, initialProfile, onComplete }
       // Ignore storage cleanup failures.
     }
     setSaving(false);
+  };
+
+  const handleCancel = async () => {
+    if (saving || canceling) return;
+    setMessage("");
+    setCanceling(true);
+    try {
+      await onCancel();
+    } catch {
+      setMessage("Unable to sign out. Please try again.");
+      setCanceling(false);
+    }
   };
 
   useEffect(() => {
@@ -312,10 +327,18 @@ export default function ProfileOnboarding({ userId, initialProfile, onComplete }
             </label>
           </div>
 
-          {message ? <div className="form-alert">{message}</div> : null}
+          {message ? <div className="form-alert" role="alert">{message}</div> : null}
 
           <div className="form-actions">
-            <button className="primary-button" type="submit" disabled={saving}>
+            <button
+              className="primary-button primary-button--secondary"
+              type="button"
+              onClick={handleCancel}
+              disabled={saving || canceling}
+            >
+              {canceling ? "Signing out…" : "Cancel and sign out"}
+            </button>
+            <button className="primary-button" type="submit" disabled={saving || canceling}>
               {saving ? "Saving..." : "Save profile"}
             </button>
           </div>
