@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent, type ChangeEvent } from "react";
+import { useState, type FormEvent, type ChangeEvent } from "react";
 import { signOutSafely, supabase } from "./supabaseClient";
 import type { AuthError, Session } from "@supabase/supabase-js";
 
@@ -8,6 +8,8 @@ type AuthProps = {
   onSignedIn?: (session: Session) => void;
   defaultMode?: "signin" | "signup";
 };
+
+type AuthMode = "signin" | "request" | "signup";
 
 function mapSignupError(error: AuthError) {
   const message = error.message.toLowerCase();
@@ -41,13 +43,14 @@ export default function Auth({
   onSignedIn,
   defaultMode = "signin",
 }: AuthProps) {
-  const [isSignup, setIsSignup] = useState(defaultMode === "signup");
+  const [mode, setMode] = useState<AuthMode>(defaultMode === "signup" ? "request" : "signin");
+  const isSignup = mode === "signup";
+  const isRequest = mode === "request";
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [signupConfirmPassword, setSignupConfirmPassword] = useState("");
   const [newPassword, setNewPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
-  const [accessCode, setAccessCode] = useState("");
   const [msg, setMsg] = useState("");
   const [resetting, setResetting] = useState(false);
   const [updatingPassword, setUpdatingPassword] = useState(false);
@@ -61,10 +64,12 @@ export default function Auth({
     (typeof window !== "undefined" ? window.location.origin : "");
   const normalizedSiteUrl = siteUrl.replace(/\/+$/, "");
 
-  useEffect(() => {
-    setIsSignup(defaultMode === "signup");
+  const changeMode = (nextMode: AuthMode) => {
+    setMode(nextMode);
     setMsg("");
-  }, [defaultMode]);
+    setPassword("");
+    setSignupConfirmPassword("");
+  };
 
   const handleSubmit = async (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
@@ -98,6 +103,23 @@ export default function Auth({
       }
     }
 
+    if (isRequest) {
+      setSubmittingSignup(true);
+      try {
+        const { error } = await supabase.rpc("request_volunteer_signup", {
+          p_email: email.trim(),
+        });
+        if (error) {
+          return setMsg(error.code === "22023"
+            ? error.message
+            : "Unable to submit your request. Please try again.");
+        }
+        return setMsg("Your request has been received. Once your organizer approves your email, return here and select ‘Already approved? Create account’.");
+      } finally {
+        setSubmittingSignup(false);
+      }
+    }
+
     if (isSignup) {
       if (!password || !signupConfirmPassword) {
         return setMsg("Enter and confirm your password.");
@@ -105,28 +127,10 @@ export default function Auth({
       if (password !== signupConfirmPassword) {
         return setMsg("Passwords do not match. Try again.");
       }
-      const trimmedAccessCode = accessCode.trim();
-      if (!trimmedAccessCode) {
-        return setMsg("Enter the access code to create an account.");
-      }
-
       setSubmittingSignup(true);
       try {
-        const { data: accessValid, error: accessError } = await supabase.rpc(
-          "validate_signup_access_code",
-          { p_code: trimmedAccessCode },
-        );
-        if (accessError) {
-          return setMsg(
-            `Unable to validate access code right now. ${accessError.message}`,
-          );
-        }
-        if (!accessValid) {
-          return setMsg("That access code doesn’t match. Double-check with your organizer.");
-        }
-
         const { data, error } = await supabase.auth.signUp({
-          email,
+          email: email.trim(),
           password,
           options: {
             emailRedirectTo: `${normalizedSiteUrl}/signin`,
@@ -136,15 +140,12 @@ export default function Auth({
         if (data.session) {
           await signOutSafely();
         }
-        setIsSignup(false);
-        setPassword("");
-        setSignupConfirmPassword("");
-        setAccessCode("");
+        changeMode("signin");
         if (typeof window !== "undefined" && window.location.pathname !== "/signin") {
           window.history.replaceState({}, "", "/signin");
         }
         return setMsg(
-          "Check your email (and spam) for the confirmation link. Add us to your contacts so future messages land in inbox.",
+          "Check your inbox or spam folder for the confirmation link, then sign in.",
         );
       } finally {
         setSubmittingSignup(false);
@@ -248,14 +249,13 @@ export default function Auth({
   }
 
   return (
-    <div className={`auth-shell ${isSignup ? "auth-shell--signup" : "auth-shell--signin"}`}>
+    <div className={`auth-shell ${mode === "signin" ? "auth-shell--signin" : "auth-shell--signup"}`}>
       <div className="auth-card">
         <div className="auth-header">
-          <p className="auth-eyebrow">{isSignup ? "Get started" : "Welcome back"}</p>
-          <h2 className="auth-title">{isSignup ? "Sign Up" : "Sign In"}</h2>
+          <h2 className="auth-title">{isRequest ? "Request access" : isSignup ? "Create account" : "Sign in"}</h2>
           <p className="auth-subtitle">
-            {isSignup
-              ? "Create your account to claim shifts."
+            {isRequest ? "Your organizer needs to approve your email before you can join."
+              : isSignup ? "Use the email your organizer approved."
               : "Sign in to manage your shifts."}
           </p>
         </div>
@@ -266,6 +266,8 @@ export default function Auth({
             <input
               className="auth-input"
               type="email"
+              autoComplete="email"
+              maxLength={254}
               placeholder="you@example.com"
               value={email}
               onChange={(e: ChangeEvent<HTMLInputElement>) => setEmail(e.target.value)}
@@ -273,26 +275,29 @@ export default function Auth({
             />
           </label>
 
-          <label className="auth-field">
-            <span className="auth-label">Password</span>
-            <div className="auth-input-wrap">
-              <input
-                className="auth-input"
-                type={showPassword ? "text" : "password"}
-                placeholder="••••••••"
-                value={password}
-                onChange={(e: ChangeEvent<HTMLInputElement>) => setPassword(e.target.value)}
-                required
-              />
-              <button
-                className="auth-password-toggle"
-                type="button"
-                onClick={() => setShowPassword((prev) => !prev)}
-              >
-                {showPassword ? "Hide" : "Show"}
-              </button>
-            </div>
-          </label>
+          {!isRequest ? (
+            <label className="auth-field">
+              <span className="auth-label">Password</span>
+              <div className="auth-input-wrap">
+                <input
+                  className="auth-input"
+                  type={showPassword ? "text" : "password"}
+                  autoComplete={isSignup ? "new-password" : "current-password"}
+                  placeholder="••••••••"
+                  value={password}
+                  onChange={(e: ChangeEvent<HTMLInputElement>) => setPassword(e.target.value)}
+                  required
+                />
+                <button
+                  className="auth-password-toggle"
+                  type="button"
+                  onClick={() => setShowPassword((prev) => !prev)}
+                >
+                  {showPassword ? "Hide" : "Show"}
+                </button>
+              </div>
+            </label>
+          ) : null}
 
           {isSignup ? (
             <label className="auth-field">
@@ -301,6 +306,7 @@ export default function Auth({
                 <input
                   className="auth-input"
                   type={showSignupConfirm ? "text" : "password"}
+                  autoComplete="new-password"
                   placeholder="••••••••"
                   value={signupConfirmPassword}
                   onChange={(e: ChangeEvent<HTMLInputElement>) =>
@@ -319,36 +325,17 @@ export default function Auth({
             </label>
           ) : null}
 
-          {isSignup ? (
-            <label className="auth-field">
-              <span className="auth-label">Access code</span>
-              <input
-                className="auth-input"
-                type="text"
-                autoCapitalize="none"
-                autoCorrect="off"
-                spellCheck={false}
-                placeholder="Enter access code"
-                value={accessCode}
-                onChange={(e: ChangeEvent<HTMLInputElement>) =>
-                  setAccessCode(e.target.value)
-                }
-                required
-              />
-            </label>
-          ) : null}
-
           <button
             className="auth-submit"
             type="submit"
             disabled={submittingSignup || (isSignup && password !== signupConfirmPassword)}
           >
-            {isSignup ? (submittingSignup ? "Checking code..." : "Create account") : "Sign in"}
+            {submittingSignup ? "Submitting…" : isRequest ? "Send request" : isSignup ? "Create account" : "Sign in"}
           </button>
         </form>
 
         <div className="auth-actions">
-          {!isSignup ? (
+          {mode === "signin" ? (
             <button
               className="auth-switch"
               type="button"
@@ -359,19 +346,23 @@ export default function Auth({
             </button>
           ) : null}
 
-          <button
-            className="auth-switch"
-            type="button"
-            onClick={() => {
-              setMsg("");
-              setIsSignup((v) => !v);
-            }}
-          >
-            Switch to {isSignup ? "Sign In" : "Sign Up"}
-          </button>
+          {isRequest ? (
+            <button className="auth-switch" type="button" disabled={submittingSignup} onClick={() => changeMode("signup")}>
+              Already approved? Create account
+            </button>
+          ) : (
+            <button className="auth-switch" type="button" disabled={submittingSignup} onClick={() => changeMode("request")}>
+              Request access
+            </button>
+          )}
+          {mode !== "signin" ? (
+            <button className="auth-switch" type="button" disabled={submittingSignup} onClick={() => changeMode("signin")}>
+              Back to sign in
+            </button>
+          ) : null}
         </div>
 
-        {msg ? <p className="auth-message">{msg}</p> : null}
+        {msg ? <p className="auth-message" role="status">{msg}</p> : null}
       </div>
     </div>
   );

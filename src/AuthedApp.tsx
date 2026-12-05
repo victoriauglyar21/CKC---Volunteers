@@ -13,6 +13,7 @@ import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
 import { Bell, Check, Pencil, Plus, Search, Trash2, X } from "lucide-react";
 import { signOutSafely, supabase } from "./supabaseClient";
 import AppLoader from "./components/AppLoader";
+import VolunteerSignupRequests from "./components/VolunteerSignupRequests";
 import { assignmentRequest } from "./authedApp/services/assignmentRequest";
 import {
   APPOINTMENT_COLOR_ADOPTION,
@@ -10535,6 +10536,7 @@ export default function AuthedApp({ session, profile }: AuthedAppProps) {
               ) : null}
               {!selectedVolunteer ? (
                 <>
+                  {isAdminAccount && canManageVolunteerLeadStatus ? <VolunteerSignupRequests /> : null}
                   <div className="volunteer-role-filters" role="tablist" aria-label="Volunteer role filters">
                     <button
                       className={`volunteer-role-filter ${

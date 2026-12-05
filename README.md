@@ -15,3 +15,9 @@ The React Compiler is not enabled on this template because of its impact on dev 
 
 If you are developing a production application, we recommend using TypeScript with type-aware lint rules enabled. Check out the [TS template](https://github.com/vitejs/vite/tree/main/packages/create-vite/template-react-ts) for information on how to integrate TypeScript and [`typescript-eslint`](https://typescript-eslint.io) in your project.
 # CKC---Volunteers
+
+## Volunteer signup approval
+
+Apply `supabase/migrations/20261205120000_require_signup_approval.sql` to the hosted database. In **Authentication → Auth Hooks**, enable **Before User Created** with the Postgres function `public.require_volunteer_signup_approval`. Keep **Allow new users to sign up** and **Confirm Email** enabled for the email provider, and verify that the app's `/signin` URL is an allowed auth redirect. Enable the hook before publishing the updated frontend so the approval check runs for direct Auth API requests too. [Supabase Auth Hooks](https://supabase.com/docs/guides/auth/auth-hooks) · [Authentication settings](https://supabase.com/docs/guides/auth/general-configuration)
+
+Visitors request access from the existing app link. The primary organizer reviews each email under **All Volunteers → Access requests**. After approving an address, tell the volunteer to open the same link, select **Request access**, then **Already approved? Create account**, and confirm their email. Accounts that already exist can continue to sign in.
