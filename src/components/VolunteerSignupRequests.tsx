@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useState } from "react";
+import { FunctionsHttpError } from "@supabase/supabase-js";
 import { supabase } from "../supabaseClient";
 
-type SignupRequest = { id: string; email: string; requested_at: string };
+type SignupRequest = { id: string; email: string; requested_at: string; approval_email_pending: boolean };
 type SignupDecision = "approved" | "declined";
 
 export default function VolunteerSignupRequests() {
@@ -16,8 +17,8 @@ export default function VolunteerSignupRequests() {
     setErrorMessage("");
     const { data, error } = await supabase
       .from("volunteer_signup_requests")
-      .select("id, email, requested_at")
-      .is("decision", null)
+      .select("id, email, requested_at, approval_email_pending")
+      .or("decision.is.null,approval_email_pending.eq.true")
       .order("requested_at")
       .order("id")
       .limit(50);
@@ -38,6 +39,24 @@ export default function VolunteerSignupRequests() {
     setErrorMessage("");
     setStatusMessage("");
     try {
+      if (decision === "approved") {
+        const { error } = await supabase.functions.invoke("approve-volunteer-access", {
+          body: { id: request.id },
+        });
+        await loadRequests();
+        if (error) {
+          const response = error instanceof FunctionsHttpError
+            ? await error.context.json().catch(() => null)
+            : null;
+          setErrorMessage(typeof response?.error === "string"
+            ? response.error
+            : "Could not confirm the approval email. Please try again.");
+          return;
+        }
+        setStatusMessage(`Approved and sent the account setup link to ${request.email}.`);
+        return;
+      }
+
       const { data, error } = await supabase.rpc("review_volunteer_signup", {
         p_id: request.id,
         p_decision: decision,
@@ -49,9 +68,7 @@ export default function VolunteerSignupRequests() {
       setRequests((current) => current.filter(({ id }) => id !== request.id));
       setStatusMessage(!data
         ? "This request has already been reviewed."
-        : decision === "approved"
-          ? `${request.email} was approved. Let them know they can create an account at the same link.`
-          : `${request.email} was declined.`);
+        : `${request.email} was declined.`);
       await loadRequests();
     } finally {
       setReviewing(null);
@@ -81,27 +98,31 @@ export default function VolunteerSignupRequests() {
         <div className="volunteer-lead-status-card" key={request.id}>
           <div>
             <p className="volunteer-name" style={{ overflowWrap: "anywhere" }}>{request.email}</p>
-            <p className="volunteer-meta">{new Date(request.requested_at).toLocaleDateString()}</p>
+            <p className="volunteer-meta">
+              {request.approval_email_pending ? "Approved · Email pending" : new Date(request.requested_at).toLocaleDateString()}
+            </p>
           </div>
           <div className="recurring-title-actions">
             <button
               className="account-button"
               type="button"
-              aria-label={`Approve ${request.email}`}
+              aria-label={`${request.approval_email_pending ? "Retry approval email for" : "Approve"} ${request.email}`}
               disabled={loading || reviewing !== null}
               onClick={() => void reviewRequest(request, "approved")}
             >
-              Approve
+              {request.approval_email_pending ? "Retry email" : "Approve"}
             </button>
-            <button
-              className="nav-button"
-              type="button"
-              aria-label={`Decline ${request.email}`}
-              disabled={loading || reviewing !== null}
-              onClick={() => void reviewRequest(request, "declined")}
-            >
-              Decline
-            </button>
+            {!request.approval_email_pending ? (
+              <button
+                className="nav-button"
+                type="button"
+                aria-label={`Decline ${request.email}`}
+                disabled={loading || reviewing !== null}
+                onClick={() => void reviewRequest(request, "declined")}
+              >
+                Decline
+              </button>
+            ) : null}
           </div>
         </div>
       ))}

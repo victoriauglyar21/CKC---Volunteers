@@ -6,7 +6,7 @@ type AuthProps = {
   resetOnly?: boolean;
   onResetDone?: () => void;
   onSignedIn?: (session: Session) => void;
-  defaultMode?: "signin" | "signup";
+  defaultMode?: AuthMode;
 };
 
 type AuthMode = "signin" | "request" | "signup";
@@ -43,7 +43,7 @@ export default function Auth({
   onSignedIn,
   defaultMode = "signin",
 }: AuthProps) {
-  const [mode, setMode] = useState<AuthMode>(defaultMode === "signup" ? "request" : "signin");
+  const [mode, setMode] = useState<AuthMode>(defaultMode);
   const isSignup = mode === "signup";
   const isRequest = mode === "request";
   const [email, setEmail] = useState("");
@@ -117,7 +117,7 @@ export default function Auth({
             ? response.error
             : "Unable to submit your request. Please try again.");
         }
-        return setMsg("Your request has been received. Once your organizer approves your email, return here and select ‘Already approved? Create account’.");
+        return setMsg("Your request was received. If your organizer approves it, we'll email you a link to create your account.");
       } finally {
         setSubmittingSignup(false);
       }

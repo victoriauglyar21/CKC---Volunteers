@@ -169,6 +169,7 @@ function MainApp() {
   const startupOverlayStartedAtRef = useRef(Date.now());
   const routePath = typeof window !== "undefined" ? window.location.pathname : "/";
   const isSignupRoute = routePath === "/signup";
+  const isCreateAccountRoute = routePath === "/create-account";
   const isCompleteProfileRoute = routePath === "/complete-profile";
   const useNewUi = isNewUiEnabled();
   const hasUsableProfile = Boolean(profile);
@@ -309,7 +310,7 @@ function MainApp() {
         goToCompleteProfile();
         return;
       }
-      if (isSignupRoute || isCompleteProfileRoute) {
+      if (isSignupRoute || isCreateAccountRoute || isCompleteProfileRoute) {
         window.history.replaceState({}, "", "/");
       }
     };
@@ -319,7 +320,7 @@ function MainApp() {
     return () => {
       mounted = false;
     };
-  }, [goToCompleteProfile, isCompleteProfileRoute, isSignupRoute, session]);
+  }, [goToCompleteProfile, isCompleteProfileRoute, isCreateAccountRoute, isSignupRoute, session]);
 
   const willRenderNewUi =
     !loading &&
@@ -396,7 +397,7 @@ function MainApp() {
   if (!loading && !passwordRecovery && !session) {
     content = (
       <Auth
-        defaultMode={isSignupRoute ? "signup" : "signin"}
+        defaultMode={isCreateAccountRoute ? "signup" : isSignupRoute ? "request" : "signin"}
         onSignedIn={handleSignedIn}
       />
     );
