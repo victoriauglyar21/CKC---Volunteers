@@ -1,6 +1,6 @@
 import { useState, type FormEvent, type ChangeEvent } from "react";
 import { signOutSafely, supabase } from "./supabaseClient";
-import type { AuthError, Session } from "@supabase/supabase-js";
+import { FunctionsHttpError, type AuthError, type Session } from "@supabase/supabase-js";
 
 type AuthProps = {
   resetOnly?: boolean;
@@ -106,12 +106,15 @@ export default function Auth({
     if (isRequest) {
       setSubmittingSignup(true);
       try {
-        const { error } = await supabase.rpc("request_volunteer_signup", {
-          p_email: email.trim(),
+        const { error } = await supabase.functions.invoke("request-volunteer-access", {
+          body: { email: email.trim() },
         });
         if (error) {
-          return setMsg(error.code === "22023"
-            ? error.message
+          const response = error instanceof FunctionsHttpError
+            ? await error.context.json().catch(() => null)
+            : null;
+          return setMsg(typeof response?.error === "string"
+            ? response.error
             : "Unable to submit your request. Please try again.");
         }
         return setMsg("Your request has been received. Once your organizer approves your email, return here and select ‘Already approved? Create account’.");
@@ -260,6 +263,14 @@ export default function Auth({
           </p>
         </div>
 
+        {mode === "signin" ? (
+          <div className="auth-actions">
+            <button className="auth-switch" type="button" onClick={() => changeMode("request")}>
+              New volunteer? Request access
+            </button>
+          </div>
+        ) : null}
+
         <form className="auth-form" onSubmit={handleSubmit}>
           <label className="auth-field">
             <span className="auth-label">Email</span>
@@ -350,11 +361,11 @@ export default function Auth({
             <button className="auth-switch" type="button" disabled={submittingSignup} onClick={() => changeMode("signup")}>
               Already approved? Create account
             </button>
-          ) : (
+          ) : isSignup ? (
             <button className="auth-switch" type="button" disabled={submittingSignup} onClick={() => changeMode("request")}>
               Request access
             </button>
-          )}
+          ) : null}
           {mode !== "signin" ? (
             <button className="auth-switch" type="button" disabled={submittingSignup} onClick={() => changeMode("signin")}>
               Back to sign in
