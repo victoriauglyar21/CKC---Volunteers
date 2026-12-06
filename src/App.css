@@ -3230,6 +3230,29 @@ html[data-theme="dark"] .shift-appointment-button:hover {
   background: var(--rose-50);
 }
 
+.volunteer-role-filter.role-inactive {
+  padding-inline: 9px;
+  border-color: color-mix(in srgb, #c65a64 52%, var(--rose-400));
+  background: color-mix(in srgb, #c65a64 12%, var(--rose-100));
+}
+
+.volunteer-role-filter.active.role-inactive {
+  background: color-mix(in srgb, #c65a64 24%, var(--rose-50));
+}
+
+@media (max-width: 600px) {
+  .volunteer-role-filters {
+    gap: 4px;
+  }
+
+  .volunteer-role-filter,
+  .volunteer-role-filter.role-inactive {
+    padding-inline: 6px;
+    font-size: 0.73rem;
+    white-space: nowrap;
+  }
+}
+
 .volunteer-role-filter.active.role-admin {
   border-color: color-mix(in srgb, #ff7ab8 65%, var(--rose-400) 35%);
   color: #b63a72;
@@ -3410,6 +3433,20 @@ html[data-theme="dark"] .shift-appointment-button:hover {
   justify-content: space-between;
   gap: 12px;
   align-items: flex-start;
+}
+
+.volunteer-recurring-header.volunteer-signup-header {
+  flex-direction: row;
+  align-items: center;
+}
+
+.volunteer-signup-header .volunteer-signup-refresh {
+  display: inline-grid;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  padding: 0;
+  flex: 0 0 auto;
 }
 
 .volunteer-recurring-form {

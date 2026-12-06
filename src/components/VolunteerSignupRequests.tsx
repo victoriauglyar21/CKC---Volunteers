@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useState } from "react";
 import { FunctionsHttpError } from "@supabase/supabase-js";
+import { RefreshCw } from "lucide-react";
 import { supabase } from "../supabaseClient";
 
 type SignupRequest = { id: string; email: string; requested_at: string; approval_email_pending: boolean };
 type SignupDecision = "approved" | "declined";
 
-export default function VolunteerSignupRequests() {
+export default function VolunteerSignupRequests({ onReviewed }: { onReviewed: () => void }) {
   const [requests, setRequests] = useState<SignupRequest[]>([]);
   const [loading, setLoading] = useState(true);
   const [reviewing, setReviewing] = useState<string | null>(null);
@@ -43,6 +44,7 @@ export default function VolunteerSignupRequests() {
         const { error } = await supabase.functions.invoke("approve-volunteer-access", {
           body: { id: request.id },
         });
+        onReviewed();
         await loadRequests();
         if (error) {
           const response = error instanceof FunctionsHttpError
@@ -65,6 +67,7 @@ export default function VolunteerSignupRequests() {
         setErrorMessage("Unable to update this request. Please try again.");
         return;
       }
+      onReviewed();
       setRequests((current) => current.filter(({ id }) => id !== request.id));
       setStatusMessage(!data
         ? "This request has already been reviewed."
@@ -77,15 +80,17 @@ export default function VolunteerSignupRequests() {
 
   return (
     <section className="volunteer-recurring" aria-labelledby="volunteer-signup-requests-title">
-      <div className="volunteer-recurring-header">
+      <div className="volunteer-recurring-header volunteer-signup-header">
         <h4 className="account-section-title" id="volunteer-signup-requests-title">Access requests</h4>
         <button
-          className="account-button"
+          className="account-button volunteer-signup-refresh"
           type="button"
           disabled={loading || reviewing !== null}
           onClick={() => void loadRequests()}
+          aria-label="Refresh access requests"
+          title="Refresh access requests"
         >
-          Refresh
+          <RefreshCw size={16} className={loading ? "refresh-spinning" : undefined} aria-hidden="true" />
         </button>
       </div>
       {loading ? <p className="volunteer-meta" role="status">Loading access requests…</p> : null}

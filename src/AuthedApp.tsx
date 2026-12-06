@@ -867,6 +867,8 @@ export default function AuthedApp({ session, profile }: AuthedAppProps) {
   const [takeShiftMessage, setTakeShiftMessage] = useState("");
   const [takeShiftMode, setTakeShiftMode] = useState<"request" | "join">("request");
   const [showNotifications, setShowNotifications] = useState(false);
+  const [pendingAccessRequests, setPendingAccessRequests] = useState<{ userId: string; count: number } | null>(null);
+  const pendingAccessRequestsFetch = useRef<AbortController | null>(null);
   const [notificationsLoading, setNotificationsLoading] = useState(false);
   const [bulkApprovalProgress, setBulkApprovalProgress] = useState<{
     completed: number;
@@ -1091,6 +1093,7 @@ export default function AuthedApp({ session, profile }: AuthedAppProps) {
   const volunteerActivityAvailable = directoryActivityAvailable ?? profileActivityAvailable;
   const canManageVolunteerLeadStatus =
     session.user.email?.trim().toLowerCase() === PRIMARY_ADMIN_EMAIL.toLowerCase();
+  const canReviewAccessRequests = isAdminAccount && canManageVolunteerLeadStatus;
   const canSeeVolunteerRecurringFlag = isAdminRole(displayProfile?.role);
   const prefersReducedMotion = useReducedMotion();
   const [notificationDeletingIds, setNotificationDeletingIds] = useState<Set<string>>(new Set());
@@ -1405,7 +1408,10 @@ export default function AuthedApp({ session, profile }: AuthedAppProps) {
   const dismissedStorageKey = `notificationsDismissed:${session.user.id}`;
   const deferredVolunteerSearch = useDeferredValue(volunteerSearchInput);
   const deferredAssignVolunteerSearch = useDeferredValue(assignVolunteerSearchInput);
-  const notificationCount = notifications.length;
+  const accessRequestCount = canReviewAccessRequests && pendingAccessRequests?.userId === session.user.id
+    ? pendingAccessRequests.count
+    : 0;
+  const notificationCount = notifications.length + accessRequestCount;
   const isAnyModalOpen =
     showMyShifts ||
     showWeekGlance ||
@@ -3797,10 +3803,43 @@ export default function AuthedApp({ session, profile }: AuthedAppProps) {
     fetchNotificationsRef.current = fetchNotifications;
   }, [fetchNotifications]);
 
+  const fetchPendingAccessRequestCount = useCallback(async () => {
+    if (!canReviewAccessRequests) return;
+    pendingAccessRequestsFetch.current?.abort();
+    const request = new AbortController();
+    pendingAccessRequestsFetch.current = request;
+    const { count, error } = await supabase
+      .from("volunteer_signup_requests")
+      .select("id", { count: "exact", head: true })
+      .is("decision", null)
+      .abortSignal(request.signal);
+    if (!request.signal.aborted && !error && count !== null) {
+      setPendingAccessRequests({ userId: session.user.id, count });
+    }
+  }, [canReviewAccessRequests, session.user.id]);
+
+  useEffect(() => {
+    if (!canReviewAccessRequests) return;
+    const refreshWhenVisible = () => {
+      if (document.visibilityState === "visible") void fetchPendingAccessRequestCount();
+    };
+    refreshWhenVisible();
+    const interval = window.setInterval(refreshWhenVisible, 30_000);
+    document.addEventListener("visibilitychange", refreshWhenVisible);
+    window.addEventListener("online", refreshWhenVisible);
+    return () => {
+      pendingAccessRequestsFetch.current?.abort();
+      window.clearInterval(interval);
+      document.removeEventListener("visibilitychange", refreshWhenVisible);
+      window.removeEventListener("online", refreshWhenVisible);
+    };
+  }, [canReviewAccessRequests, fetchPendingAccessRequestCount]);
+
   useEffect(() => {
     if (!showNotifications) return;
     fetchNotifications();
-  }, [showNotifications, fetchNotifications]);
+    void fetchPendingAccessRequestCount();
+  }, [showNotifications, fetchNotifications, fetchPendingAccessRequestCount]);
 
   useEffect(() => {
     if (!showVolunteers) return;
@@ -7240,6 +7279,7 @@ export default function AuthedApp({ session, profile }: AuthedAppProps) {
         fetchPersonalAssignments(),
         fetchMyShifts(),
         fetchNotifications(),
+        fetchPendingAccessRequestCount(),
       ]);
     } finally {
       liveRefreshInFlightRef.current = false;
@@ -7593,6 +7633,7 @@ export default function AuthedApp({ session, profile }: AuthedAppProps) {
     !("notification_kind" in item) && item.status === "pending";
   const adminRequestCount = notifications.filter(isAdminRequestNotification).length;
   const adminOtherNotificationCount = notifications.length - adminRequestCount;
+  const showAccessRequestNotice = adminNotificationTab === "requests" && accessRequestCount > 0;
   const visibleNotifications =
     isAdminAccount && adminNotificationTab === "requests"
       ? notifications.filter(isAdminRequestNotification)
@@ -9022,7 +9063,7 @@ export default function AuthedApp({ session, profile }: AuthedAppProps) {
                   onClick={() => setAdminNotificationTab("requests")}
                 >
                   Requests
-                  <span className="notification-tab-count">{adminRequestCount}</span>
+                  <span className="notification-tab-count">{adminRequestCount + accessRequestCount}</span>
                 </button>
                 <button
                   className={`notification-tab ${adminNotificationTab === "notifications" ? "active" : ""}`}
@@ -9047,7 +9088,28 @@ export default function AuthedApp({ session, profile }: AuthedAppProps) {
               {notificationsMessage ? (
                 <div className="error-banner" role="status">{notificationsMessage}</div>
               ) : null}
-              {visibleNotifications.length === 0 && !notificationsInitialLoading ? (
+              {showAccessRequestNotice ? (
+                <div className="notification-card">
+                  <div>
+                    <p className="notification-name">Volunteer access requests</p>
+                    <p className="notification-meta">{accessRequestCount} awaiting review</p>
+                  </div>
+                  <button
+                    className="account-button"
+                    type="button"
+                    onClick={() => {
+                      setShowNotifications(false);
+                      setSelectedVolunteer(null);
+                      setVolunteerSearchInput("");
+                      setVolunteerRoleFilter("All");
+                      setShowVolunteers(true);
+                    }}
+                  >
+                    Review
+                  </button>
+                </div>
+              ) : null}
+              {visibleNotifications.length === 0 && !notificationsInitialLoading && !showAccessRequestNotice ? (
                 <div className="empty-banner">
                   {isAdminAccount && adminNotificationTab === "requests"
                     ? "No Requests"
@@ -10699,8 +10761,8 @@ export default function AuthedApp({ session, profile }: AuthedAppProps) {
               ) : null}
               {!selectedVolunteer ? (
                 <>
-                  {isAdminAccount && canManageVolunteerLeadStatus && volunteerRoleFilter !== "Inactive" ? (
-                    <VolunteerSignupRequests />
+                  {canReviewAccessRequests && volunteerRoleFilter !== "Inactive" ? (
+                    <VolunteerSignupRequests onReviewed={fetchPendingAccessRequestCount} />
                   ) : null}
                   <div className="volunteer-role-filters" role="tablist" aria-label="Volunteer filters">
                     <button
@@ -10745,17 +10807,17 @@ export default function AuthedApp({ session, profile }: AuthedAppProps) {
                       aria-selected={volunteerRoleFilter === "Regular Volunteer"}
                       onClick={() => setVolunteerRoleFilter("Regular Volunteer")}
                     >
-                      Reg Volunteers
+                      Regular
                     </button>
                     {isAdminAccount ? (
                       <button
-                        className={`volunteer-role-filter ${volunteerRoleFilter === "Inactive" ? "active" : ""}`}
+                        className={`volunteer-role-filter role-inactive ${volunteerRoleFilter === "Inactive" ? "active" : ""}`}
                         type="button"
                         role="tab"
                         aria-selected={volunteerRoleFilter === "Inactive"}
                         onClick={() => setVolunteerRoleFilter("Inactive")}
                       >
-                        Inactive Volunteers
+                        Inactive
                       </button>
                     ) : null}
                   </div>
