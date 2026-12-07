@@ -29,3 +29,7 @@ Visitors select **New volunteer? Request access** above the sign-in form at the 
 The `send-volunteer-inactivity-emails` Edge Function uses the same Resend API key and sender as signup emails. Deploy it with `--no-verify-jwt` so it can authenticate the scheduled job using `VOLUNTEER_INACTIVITY_EMAIL_JOB_SECRET`.
 
 Before applying the notification migration, store that same job secret in Vault as `volunteer_inactivity_email_job_secret` and the deployed function URL as `volunteer_inactivity_email_url`. Work is queued when a volunteer becomes inactive and uses the email on their sign-in account.
+
+## Shift no-show emails
+
+Apply `20261207120000_mark_shift_no_shows.sql` and redeploy `send-volunteer-inactivity-emails` before publishing the updated app. No-show emails use the same scheduled job, Vault configuration, and Resend sender. The call-out log saves immediately and the scheduled job sends the email to the volunteer's sign-in address.

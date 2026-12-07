@@ -26,6 +26,7 @@ import {
   dayFormatter,
   monthFormatter,
   monthJumpFormatter,
+  NO_SHOW_REASON,
   PRIMARY_ADMIN_EMAIL,
   RECURRING_SHIFT_ADDED_REASON,
   RECURRING_SHIFT_CHANGED_DROP_REASON,
@@ -4667,6 +4668,12 @@ export default function AuthedApp({ session, profile }: AuthedAppProps) {
     const templateCapacity = shift.templateId ? templateMap[shift.templateId]?.capacity ?? null : null;
     const visibleSlotCount = Math.max(8, templateCapacity ?? 8);
     const assignmentList = weekAssignments[shift.instanceId] ?? [];
+    const canLeadMarkNoShow =
+      isLeadRole(profile?.role) &&
+      shift.start.getTime() <= Date.now() &&
+      assignmentList.some(
+        (assignment) => assignment.status === "active" && assignment.volunteer?.id === session.user.id,
+      );
     const sortedAssignments = assignmentList.slice().sort((left, right) => {
       const rankFor = (assignment: ShiftAssignmentDetail) => {
         if (assignment.status === "pending") return 3;
@@ -4884,6 +4891,9 @@ export default function AuthedApp({ session, profile }: AuthedAppProps) {
               const isLeadCoverageSlot = index === 0 && !hasVolunteer;
               const canClaimLeadCoverage = profile?.role === "Lead" || profile?.role === "Admin";
               const isVolunteerPastLocked = profile?.role !== "Admin" && isPastShiftDay;
+              const canMarkNoShow =
+                canLeadMarkNoShow && assignment?.status === "active" &&
+                hasVolunteer && assignment.volunteer?.id !== session.user.id;
               const slotClass =
                 !assignment || !assignment.volunteer?.id
                   ? index === 0
@@ -4916,14 +4926,22 @@ export default function AuthedApp({ session, profile }: AuthedAppProps) {
                   key={`${shift.id}-slot-${index}`}
                   className={`capacity-slot ${slotClass}`}
                   type="button"
+                  aria-label={canMarkNoShow ? `Mark ${name ?? "volunteer"} no call, no show` : undefined}
                   disabled={
-                    isVolunteerPastLocked ||
-                    (hasVolunteer &&
-                      profile?.role !== "Admin" &&
-                      assignment?.volunteer?.id !== session.user.id) ||
+                    (!canMarkNoShow &&
+                      (isVolunteerPastLocked ||
+                        (hasVolunteer && !isAdminAccount && assignment?.volunteer?.id !== session.user.id))) ||
                     (isLeadCoverageSlot && !canClaimLeadCoverage)
                   }
                   onClick={async () => {
+                    if (canMarkNoShow && assignment) {
+                      openRemovePrompt(assignment, NO_SHOW_REASON);
+                      return;
+                    }
+                    if (isInactiveVolunteer && (!assignment || !hasVolunteer)) {
+                      openTakeShiftPrompt(true);
+                      return;
+                    }
                     const resolvedInstanceId = await ensureShiftInstance(shift);
                     if (!resolvedInstanceId) return;
                     setActiveShiftInstanceId(resolvedInstanceId);
@@ -6389,9 +6407,9 @@ export default function AuthedApp({ session, profile }: AuthedAppProps) {
     refreshShiftViewsInBackground();
   };
 
-  const openRemovePrompt = (assignment: ShiftAssignmentDetail) => {
+  const openRemovePrompt = (assignment: ShiftAssignmentDetail, reason = "") => {
     setRemoveTarget(assignment);
-    setRemoveReason("");
+    setRemoveReason(reason);
     setCustomRemoveReason("");
     setRemoveMessage("");
     setShowRemovePrompt(true);
@@ -6399,6 +6417,8 @@ export default function AuthedApp({ session, profile }: AuthedAppProps) {
 
   const handleRemoveVolunteer = async () => {
     if (!removeTarget || removeLoading) return;
+    const isNoShow = removeReason === NO_SHOW_REASON;
+    if (!isNoShow && !isAdminAccount) return;
     const reason = removeReason === "other" ? customRemoveReason.trim() : removeReason;
     if (removeReason === "other" && !reason) {
       setRemoveMessage("Enter a removal reason or choose No reason.");
@@ -6407,17 +6427,22 @@ export default function AuthedApp({ session, profile }: AuthedAppProps) {
     setRemoveLoading(true);
     setRemoveMessage("");
 
-    const { error } = await supabase
-      .from("shift_assignments")
-      .update({
-        status: "dropped",
-        dropped_at: new Date().toISOString(),
-        dropped_reason: reason ? `${ADMIN_REMOVAL_REASON_PREFIX}${reason}` : ADMIN_REMOVAL_REASON,
-      })
-      .eq("id", removeTarget.id);
+    const result = isNoShow
+      ? await supabase.rpc("mark_shift_no_show", { target_assignment_id: removeTarget.id })
+      : await supabase
+          .from("shift_assignments")
+          .update({
+            status: "dropped",
+            dropped_at: new Date().toISOString(),
+            dropped_reason: reason ? `${ADMIN_REMOVAL_REASON_PREFIX}${reason}` : ADMIN_REMOVAL_REASON,
+          })
+          .eq("id", removeTarget.id)
+          .neq("status", "dropped")
+          .select("id")
+          .maybeSingle();
 
-    if (error) {
-      setRemoveMessage(error.message);
+    if (result.error || (!isNoShow && !result.data)) {
+      setRemoveMessage(result.error?.message ?? "This entry is no longer on the shift.");
       setRemoveLoading(false);
       return;
     }
@@ -6425,6 +6450,18 @@ export default function AuthedApp({ session, profile }: AuthedAppProps) {
     const removedPersonalShiftKey =
       removeTarget.volunteer?.id === session.user.id ? getPersonalShiftKeyForAssignment(removeTarget) : null;
     removeAssignmentLocally(removeTarget.id, removedPersonalShiftKey);
+
+    if (isNoShow) {
+      setAssignmentNotice("Volunteer marked no call, no show.");
+    }
+
+    if (!isAdminAccount) {
+      setShowRemovePrompt(false);
+      setRemoveTarget(null);
+      setRemoveLoading(false);
+      refreshShiftViewsInBackground();
+      return;
+    }
 
     const adminName =
       displayProfile?.preferred_name || displayProfile?.full_name || session.user.email || "An admin";
@@ -7665,9 +7702,11 @@ export default function AuthedApp({ session, profile }: AuthedAppProps) {
               log.actor?.full_name ||
               (log.action === "removed_by_admin" ? "Admin" : "Volunteer");
             const actionLabel =
-              log.action === "removed_by_admin"
-                ? `Removed by ${actorName}`
-                : "Dropped by volunteer";
+              log.action === "no_call_no_show"
+                ? `Marked by ${actorName}`
+                : log.action === "removed_by_admin"
+                  ? `Removed by ${actorName}`
+                  : "Dropped by volunteer";
             const reason = normalizeDropReason(log.reason);
             return (
               <div key={log.id} className="volunteer-callout-item">
@@ -10044,13 +10083,20 @@ export default function AuthedApp({ session, profile }: AuthedAppProps) {
       ) : null}
 
       {showRemovePrompt ? (
-        <div className="modal-backdrop" role="dialog" aria-modal="true" onClick={handleModalBackdropClick}>
+        <div
+          className="modal-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="remove-volunteer-title"
+          onClick={handleModalBackdropClick}
+        >
           <div className="modal-panel take-shift-panel remove-volunteer-panel">
             <div className="modal-header">
               <div>
-                <p className="modal-eyebrow">Info</p>
-                <h3 className="modal-title">
-                  {removeTarget?.volunteer?.id ? "Remove Volunteer?" : "Remove Other Entry?"}
+                <h3 className="modal-title" id="remove-volunteer-title">
+                  {!isAdminAccount
+                    ? "Mark no call, no show?"
+                    : removeTarget?.volunteer?.id ? "Remove volunteer?" : "Remove other entry?"}
                 </h3>
               </div>
               <button
@@ -10085,7 +10131,7 @@ export default function AuthedApp({ session, profile }: AuthedAppProps) {
                 </span>{" "}
                 from this shift?
               </p>
-              {removeTarget?.volunteer?.id ? (
+              {isAdminAccount && removeTarget?.volunteer?.id ? (
                 <>
                   <label className="form-field">
                     <span className="form-label">Reason (optional)</span>
@@ -10096,7 +10142,12 @@ export default function AuthedApp({ session, profile }: AuthedAppProps) {
                       disabled={removeLoading}
                     >
                       <option value="">No reason</option>
-                      <option value="No call, no show">No call, no show</option>
+                      {removeTarget.status === "active" &&
+                        removeTarget.volunteer.id !== session.user.id &&
+                        removeTarget.shift_instance?.starts_at &&
+                        Date.parse(removeTarget.shift_instance.starts_at) <= Date.now() ? (
+                          <option value={NO_SHOW_REASON}>{NO_SHOW_REASON}</option>
+                        ) : null}
                       <option value="other">Other</option>
                     </select>
                   </label>
@@ -10114,19 +10165,27 @@ export default function AuthedApp({ session, profile }: AuthedAppProps) {
                   ) : null}
                 </>
               ) : null}
+              {removeReason === NO_SHOW_REASON ? (
+                <p className="modal-text">This will be recorded in the call-out log and the volunteer will be notified by email.</p>
+              ) : null}
               {removeMessage ? (
                 <div className="error-banner">{removeMessage}</div>
               ) : null}
               <div className="modal-actions">
                 <button
-                  className="volunteer-note-icon-action volunteer-note-trash-action"
+                  className={removeReason === NO_SHOW_REASON
+                    ? "account-button"
+                    : "volunteer-note-icon-action volunteer-note-trash-action"}
                   type="button"
                   onClick={handleRemoveVolunteer}
                   disabled={removeLoading}
-                  aria-label={removeLoading ? "Removing" : "Delete"}
-                  title={removeLoading ? "Removing" : "Delete"}
+                  aria-label={removeReason === NO_SHOW_REASON
+                    ? undefined
+                    : removeLoading ? "Removing" : removeTarget?.volunteer?.id ? "Remove volunteer" : "Remove entry"}
                 >
-                  <Trash2 size={20} strokeWidth={2} aria-hidden="true" />
+                  {removeReason === NO_SHOW_REASON
+                    ? removeLoading ? "Saving…" : "Mark no call, no show"
+                    : <Trash2 size={20} strokeWidth={2} aria-hidden="true" />}
                 </button>
               </div>
             </div>

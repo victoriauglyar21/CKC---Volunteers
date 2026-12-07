@@ -43,6 +43,7 @@ export const APPOINTMENT_COLOR_OTHER_DEFAULT = "#f97316";
 
 export const ADMIN_REMOVAL_REASON = "Removed by admin";
 export const ADMIN_REMOVAL_REASON_PREFIX = `${ADMIN_REMOVAL_REASON}: `;
+export const NO_SHOW_REASON = "No call, no show";
 export const SELF_DROP_REASON_PREFIX = "__self_drop__:";
 export const ON_LEAVE_DROP_REASON_PREFIX = "__on_leave__:";
 export const RECURRING_SHIFT_ADDED_REASON = "Recurring shift added";

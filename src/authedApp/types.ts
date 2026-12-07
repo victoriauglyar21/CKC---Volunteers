@@ -123,7 +123,7 @@ export type ShiftCallOutLog = {
   volunteer_id: string;
   actor_id: string | null;
   shift_instance_id: number | null;
-  action: "self_dropped" | "removed_by_admin";
+  action: "self_dropped" | "removed_by_admin" | "no_call_no_show";
   reason: string | null;
   dropped_at: string;
   created_at?: string | null;
