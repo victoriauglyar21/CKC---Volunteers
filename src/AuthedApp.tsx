@@ -4714,10 +4714,36 @@ export default function AuthedApp({ session, profile }: AuthedAppProps) {
     while (slotAssignments.length < visibleSlotCount) {
       slotAssignments.push(null);
     }
-    const canAddExtraVolunteer = true;
+    const canClaimLeadCoverage = isAdminAccount || profile?.role === "Lead";
+    const isVolunteerPastLocked = !isAdminAccount && isPastShiftDay;
     const appointmentsForShift = (appointmentsByShift[shift.instanceId] ?? [])
       .slice()
       .sort(compareAppointmentsByTime);
+
+    const handleOpenVolunteerSlot = async () => {
+      const resolvedInstanceId = await ensureShiftInstance(shift);
+      if (!resolvedInstanceId) return;
+      setActiveShiftInstanceId(resolvedInstanceId);
+
+      if (isAdminAccount) {
+        setAssignMessage("");
+        setAssignVolunteerSearchInput("");
+        setShowAssignOtherForm(false);
+        setAssignOtherMode("other");
+        setAssignOtherName("");
+        setAssignOtherDetails("");
+        setAssignShiftInstanceId(resolvedInstanceId);
+        setShowAssignVolunteer(true);
+        return;
+      }
+
+      const alreadyOnShift = assignmentList.some(
+        (slot) => slot.volunteer?.id === session.user.id && slot.status !== "dropped",
+      );
+      setTakeShiftMode("request");
+      setTakeShiftMessage(alreadyOnShift ? "You are already on this shift!" : "");
+      openTakeShiftPrompt();
+    };
 
     return (
       <div
@@ -4889,8 +4915,6 @@ export default function AuthedApp({ session, profile }: AuthedAppProps) {
                   : "";
               const hasOtherLabel = Boolean(!hasVolunteer && parsedOtherNote.display);
               const isLeadCoverageSlot = index === 0 && !hasVolunteer;
-              const canClaimLeadCoverage = profile?.role === "Lead" || profile?.role === "Admin";
-              const isVolunteerPastLocked = profile?.role !== "Admin" && isPastShiftDay;
               const canMarkNoShow =
                 canLeadMarkNoShow && assignment?.status === "active" &&
                 hasVolunteer && assignment.volunteer?.id !== session.user.id;
@@ -4938,45 +4962,17 @@ export default function AuthedApp({ session, profile }: AuthedAppProps) {
                       openRemovePrompt(assignment, NO_SHOW_REASON);
                       return;
                     }
-                    if (isInactiveVolunteer && (!assignment || !hasVolunteer)) {
-                      openTakeShiftPrompt(true);
+                    if (!assignment || !hasVolunteer) {
+                      if (isAdminAccount && assignment && hasOtherLabel) openRemovePrompt(assignment);
+                      else await handleOpenVolunteerSlot();
                       return;
                     }
+
                     const resolvedInstanceId = await ensureShiftInstance(shift);
                     if (!resolvedInstanceId) return;
                     setActiveShiftInstanceId(resolvedInstanceId);
 
-                    if (!assignment || !hasVolunteer) {
-                      if (profile?.role === "Admin") {
-                        if (assignment && hasOtherLabel) {
-                          openRemovePrompt(assignment);
-                          return;
-                        }
-                        setAssignMessage("");
-                        setAssignVolunteerSearchInput("");
-                        setShowAssignOtherForm(false);
-                        setAssignOtherMode("other");
-                        setAssignOtherName("");
-                        setAssignOtherDetails("");
-                        setAssignShiftInstanceId(resolvedInstanceId);
-                        setShowAssignVolunteer(true);
-                      } else {
-                        if (index === 0 && profile?.role !== "Lead") {
-                          return;
-                        }
-                        const alreadyOnShift = assignmentList.some(
-                          (slot) => slot.volunteer?.id === session.user.id && slot.status !== "dropped",
-                        );
-                        if (alreadyOnShift) {
-                          setTakeShiftMessage("You are already on this shift!");
-                          openTakeShiftPrompt();
-                          return;
-                        }
-                        setTakeShiftMessage("");
-                        setTakeShiftMode("request");
-                        openTakeShiftPrompt();
-                      }
-                    } else if (assignment.volunteer?.id === session.user.id && profile?.role !== "Admin") {
+                    if (assignment.volunteer?.id === session.user.id && !isAdminAccount) {
                       setDropTargetId(assignment.id);
                       setDropTargetShiftContext({
                         shift_instance_id: resolvedInstanceId,
@@ -5066,43 +5062,14 @@ export default function AuthedApp({ session, profile }: AuthedAppProps) {
                 </button>
               );
             })}
-            {canAddExtraVolunteer ? (
-              <button
-                className="capacity-slot capacity-slot-extra"
-                type="button"
-                disabled={profile?.role !== "Admin" && isPastShiftDay}
-                onClick={async () => {
-                  const resolvedInstanceId = await ensureShiftInstance(shift);
-                  if (!resolvedInstanceId) return;
-                  setActiveShiftInstanceId(resolvedInstanceId);
-
-                  if (profile?.role === "Admin") {
-                    setAssignMessage("");
-                    setAssignVolunteerSearchInput("");
-                    setShowAssignOtherForm(false);
-                    setAssignOtherName("");
-                    setAssignOtherDetails("");
-                    setAssignShiftInstanceId(resolvedInstanceId);
-                    setShowAssignVolunteer(true);
-                    return;
-                  }
-
-                  const alreadyOnShift = assignmentList.some(
-                    (slot) => slot.volunteer?.id === session.user.id && slot.status !== "dropped",
-                  );
-                  setTakeShiftMode("request");
-                  if (alreadyOnShift) {
-                    setTakeShiftMessage("You are already on this shift!");
-                    openTakeShiftPrompt();
-                    return;
-                  }
-                  setTakeShiftMessage("");
-                  openTakeShiftPrompt();
-                }}
-              >
-                Add Extra Volunteer
-              </button>
-            ) : null}
+            <button
+              className="capacity-slot capacity-slot-extra"
+              type="button"
+              disabled={isVolunteerPastLocked}
+              onClick={handleOpenVolunteerSlot}
+            >
+              Add Extra Volunteer
+            </button>
           </div>
         ) : (
           <div className="shift-appointments-list">
