@@ -10,9 +10,9 @@ const ProfileOnboarding = lazy(() => import("./ProfileOnboarding"));
 const NewUI = lazy(() => import("./NewUI"));
 
 type ThemeMode = "light" | "dark";
-type VolunteerAccess = {
+type VolunteerActivity = {
   userId: string;
-  status: "active" | "inactive" | "no-profile" | "unavailable";
+  inactiveAt: string | null;
 };
 
 const THEME_STORAGE_KEY = "ui-theme";
@@ -122,33 +122,6 @@ function LogoLoadingScreen({ visible }: { visible: boolean }) {
   );
 }
 
-function InactiveVolunteerNotice() {
-  const dialogRef = useRef<HTMLDivElement>(null);
-
-  useEffect(() => {
-    dialogRef.current?.focus();
-  }, []);
-
-  return (
-    <main className="auth-shell">
-      <div
-        ref={dialogRef}
-        className="auth-card"
-        role="alertdialog"
-        aria-modal="true"
-        aria-label="Volunteer account inactive"
-        aria-describedby="inactive-volunteer-message"
-        tabIndex={-1}
-      >
-        <p id="inactive-volunteer-message">
-          Our records indicate you have not volunteered in 3 weeks or more, to become an active
-          volunteer again please contact Victoria at 970-485-5211.
-        </p>
-      </div>
-    </main>
-  );
-}
-
 function hasAuthType(targetType: string) {
   if (typeof window === "undefined") return false;
   const searchParams = new URLSearchParams(window.location.search);
@@ -173,8 +146,7 @@ function MainApp() {
   const [profile, setProfile] = useState<ProfileRecord | null>(null);
   const [needsOnboarding, setNeedsOnboarding] = useState(false);
   const [profileMissing, setProfileMissing] = useState(false);
-  const [volunteerAccess, setVolunteerAccess] = useState<VolunteerAccess | null>(null);
-  const [volunteerAccessRetry, setVolunteerAccessRetry] = useState(0);
+  const [volunteerActivity, setVolunteerActivity] = useState<VolunteerActivity | null>(null);
   const [startupOverlayMounted, setStartupOverlayMounted] = useState(true);
   const [startupOverlayVisible, setStartupOverlayVisible] = useState(true);
   const startupOverlayStartedAtRef = useRef(Date.now());
@@ -186,13 +158,11 @@ function MainApp() {
   const userId = session?.user.id;
   const profileChecked = Boolean(userId && checkedProfileUserId === userId);
   const hasUsableProfile = Boolean(profile && profile.id === userId);
-  const volunteerStatus = volunteerAccess?.userId === userId ? volunteerAccess?.status : undefined;
-  const isInactive = volunteerStatus === "inactive";
-  const canOpenApp = volunteerStatus === "active";
-  const canOpenOnboarding = canOpenApp || (volunteerStatus === "no-profile" && !hasUsableProfile);
-  const accessCheckFailed = volunteerStatus === "unavailable" ||
-    (volunteerStatus === "no-profile" && hasUsableProfile);
-  const isVerifiedAdmin = canOpenApp && profile?.role === "Admin";
+  const currentProfile = profile && volunteerActivity?.userId === profile.id &&
+    volunteerActivity.inactiveAt !== profile.volunteer_inactive_at
+    ? { ...profile, volunteer_inactive_at: volunteerActivity.inactiveAt }
+    : profile;
+  const isAdmin = hasUsableProfile && profile?.role === "Admin";
 
   const handleSignedIn = useCallback((nextSession: Session) => {
     setSession(nextSession);
@@ -312,7 +282,7 @@ function MainApp() {
       setCheckedProfileUserId(userId);
 
       setProfileLoading(false);
-      if (!profileComplete && !fetchedProfile.volunteer_inactive_at) {
+      if (!profileComplete) {
         goToCompleteProfile();
         return;
       }
@@ -329,28 +299,17 @@ function MainApp() {
   }, [goToCompleteProfile, isCompleteProfileRoute, isCreateAccountRoute, isSignupRoute, session, userId]);
 
   useEffect(() => {
-    if (!userId || isVerifiedAdmin) return;
+    if (!userId || isAdmin) return;
     const controller = new AbortController();
     let refreshing = false;
 
-    const setUnavailable = () => {
-      setVolunteerAccess((current) =>
-        current?.userId === userId && current.status === "inactive"
-          ? current
-          : { userId, status: "unavailable" },
-      );
-    };
     const refreshVolunteerActivity = async () => {
       if (refreshing || controller.signal.aborted) return;
       refreshing = true;
-      let timedOut = false;
       const request = new AbortController();
       const abortRequest = () => request.abort();
       controller.signal.addEventListener("abort", abortRequest, { once: true });
-      const timeout = window.setTimeout(() => {
-        timedOut = true;
-        request.abort();
-      }, 8000);
+      const timeout = window.setTimeout(abortRequest, 8000);
       try {
         const { data, error } = await supabase
           .from("profiles")
@@ -358,27 +317,15 @@ function MainApp() {
           .eq("id", userId)
           .abortSignal(request.signal)
           .maybeSingle();
-        if (controller.signal.aborted) return;
-        if (timedOut || error || (data && data.volunteer_inactive_at === undefined)) {
-          setUnavailable();
-          return;
-        }
-        const status = data ? (data.volunteer_inactive_at ? "inactive" : "active") : "no-profile";
-        setVolunteerAccess((current) =>
-          current?.userId === userId &&
-            (current.status === status || (current.status === "inactive" && !data))
+        if (request.signal.aborted || error || !data || data.volunteer_inactive_at === undefined) return;
+        const inactiveAt = data.volunteer_inactive_at as string | null;
+        setVolunteerActivity((current) =>
+          current?.userId === userId && current.inactiveAt === inactiveAt
             ? current
-            : { userId, status },
+            : { userId, inactiveAt },
         );
-        if (data) {
-          setProfile((current) =>
-            current?.id === userId && current.volunteer_inactive_at !== data.volunteer_inactive_at
-              ? { ...current, volunteer_inactive_at: data.volunteer_inactive_at }
-              : current,
-          );
-        }
       } catch {
-        if (!controller.signal.aborted) setUnavailable();
+        // A failed status refresh can be retried without interrupting calendar browsing.
       } finally {
         window.clearTimeout(timeout);
         controller.signal.removeEventListener("abort", abortRequest);
@@ -403,12 +350,11 @@ function MainApp() {
       window.removeEventListener("pageshow", refreshWhenVisible);
       document.removeEventListener("visibilitychange", refreshWhenVisible);
     };
-  }, [isVerifiedAdmin, userId, volunteerAccessRetry]);
+  }, [isAdmin, userId]);
 
   const showStartupLogo =
     loading ||
-    (!!session && (!volunteerStatus ||
-      (!passwordRecovery && (!profileChecked || (profileLoading && !hasUsableProfile)))));
+    (!!session && !passwordRecovery && (!profileChecked || (profileLoading && !hasUsableProfile)));
 
   useEffect(() => {
     if (showStartupLogo) {
@@ -439,13 +385,9 @@ function MainApp() {
     };
   }, [showStartupLogo]);
 
-  if (session && isInactive) {
-    return <InactiveVolunteerNotice />;
-  }
-
   let content: ReactNode = null;
 
-  if (!loading && passwordRecovery && (!session || canOpenOnboarding)) {
+  if (!loading && passwordRecovery) {
     content = (
       <Auth
         resetOnly
@@ -469,24 +411,7 @@ function MainApp() {
     content = <div style={{ padding: 16 }}>Oops Profile Not Found</div>;
   }
 
-  if (!loading && session && accessCheckFailed && !content) {
-    content = (
-      <main className="auth-shell">
-        <div className="auth-card" role="alert">
-          <p>Unable to verify your volunteer status.</p>
-          <button className="auth-submit" type="button" onClick={() => {
-            setVolunteerAccess(null);
-            setVolunteerAccessRetry((attempt) => attempt + 1);
-          }}>
-            Try again
-          </button>
-        </div>
-      </main>
-    );
-  }
-
-  if (!loading && !passwordRecovery && session && profileChecked && !profileMissing &&
-      needsOnboarding && canOpenOnboarding && !content) {
+  if (!loading && !passwordRecovery && session && profileChecked && !profileMissing && needsOnboarding) {
     content = (
       <ProfileOnboarding
         userId={session.user.id}
@@ -499,7 +424,6 @@ function MainApp() {
         onComplete={(updated) => {
           setProfile(updated);
           setNeedsOnboarding(false);
-          setVolunteerAccessRetry((attempt) => attempt + 1);
           if (typeof window !== "undefined" && window.location.pathname === "/complete-profile") {
             window.history.replaceState({}, "", "/");
           }
@@ -513,15 +437,14 @@ function MainApp() {
     !passwordRecovery &&
     session &&
     profileChecked &&
-    canOpenApp &&
     !profileMissing &&
     hasUsableProfile &&
     !needsOnboarding &&
     !content
   ) {
-    content = useNewUi && canAccessNewUi(profile?.role)
-      ? <NewUI session={session} profile={profile} />
-      : <AuthedApp session={session} profile={profile} />;
+    content = useNewUi && canAccessNewUi(currentProfile?.role)
+      ? <NewUI session={session} profile={currentProfile} />
+      : <AuthedApp session={session} profile={currentProfile} />;
   }
 
   return (

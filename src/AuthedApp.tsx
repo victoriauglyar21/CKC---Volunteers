@@ -3812,10 +3812,6 @@ export default function AuthedApp({ session, profile }: AuthedAppProps) {
 
   const fetchNotificationsRef = useRef(fetchNotifications);
 
-  useEffect(() => {
-    fetchNotificationsRef.current = fetchNotifications;
-  }, [fetchNotifications]);
-
   const fetchPendingAccessRequestCount = useCallback(async () => {
     if (!canReviewAccessRequests) return;
     pendingAccessRequestsFetch.current?.abort();
@@ -3847,6 +3843,10 @@ export default function AuthedApp({ session, profile }: AuthedAppProps) {
       window.removeEventListener("online", refreshWhenVisible);
     };
   }, [canReviewAccessRequests, fetchPendingAccessRequestCount]);
+
+  useEffect(() => {
+    fetchNotificationsRef.current = fetchNotifications;
+  }, [fetchNotifications]);
 
   useEffect(() => {
     if (!showNotifications) return;
@@ -7309,6 +7309,7 @@ export default function AuthedApp({ session, profile }: AuthedAppProps) {
         fetchMyShifts(),
         fetchMyRecurring(),
         fetchNotifications(),
+        fetchPendingAccessRequestCount(),
       ]);
     } finally {
       setRefreshing(false);
@@ -7330,7 +7331,6 @@ export default function AuthedApp({ session, profile }: AuthedAppProps) {
         fetchPersonalAssignments(),
         fetchMyShifts(),
         fetchNotifications(),
-        fetchPendingAccessRequestCount(),
       ]);
     } finally {
       liveRefreshInFlightRef.current = false;
@@ -10229,17 +10229,18 @@ export default function AuthedApp({ session, profile }: AuthedAppProps) {
               <div className="modal-actions">
                 <button
                   className={removeReason === NO_SHOW_REASON
-                    ? "account-button"
+                    ? "account-button volunteer-note-icon-action"
                     : "volunteer-note-icon-action volunteer-note-trash-action"}
                   type="button"
                   onClick={handleRemoveVolunteer}
                   disabled={removeLoading}
                   aria-label={removeReason === NO_SHOW_REASON
-                    ? undefined
+                    ? removeLoading ? "Saving no call, no show" : "Mark no call, no show"
                     : removeLoading ? "Removing" : removeTarget?.volunteer?.id ? "Remove volunteer" : "Remove entry"}
+                  title={removeReason === NO_SHOW_REASON ? "Mark no call, no show" : undefined}
                 >
                   {removeReason === NO_SHOW_REASON
-                    ? removeLoading ? "Saving…" : "Mark no call, no show"
+                    ? <Check size={20} strokeWidth={2.25} aria-hidden="true" />
                     : <Trash2 size={20} strokeWidth={2} aria-hidden="true" />}
                 </button>
               </div>
