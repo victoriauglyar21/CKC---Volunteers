@@ -863,9 +863,12 @@ export default function AuthedApp({ session, profile }: AuthedAppProps) {
   >({});
   const [shadowShiftNumbersByAssignmentId, setShadowShiftNumbersByAssignmentId] = useState<Record<string, number>>({});
   const [showTakeShiftPrompt, setShowTakeShiftPrompt] = useState(false);
+  const [takeShiftInactiveNotice, setTakeShiftInactiveNotice] = useState(false);
   const [isTakeShiftClosing, setIsTakeShiftClosing] = useState(false);
   const [takeShiftLoading, setTakeShiftLoading] = useState(false);
+  const takeShiftInFlightRef = useRef(false);
   const [takeShiftMessage, setTakeShiftMessage] = useState("");
+  const [shiftSlotError, setShiftSlotError] = useState<{ shiftId: string; message: string } | null>(null);
   const [takeShiftMode, setTakeShiftMode] = useState<"request" | "join">("request");
   const [showNotifications, setShowNotifications] = useState(false);
   const [pendingAccessRequests, setPendingAccessRequests] = useState<{ userId: string; count: number } | null>(null);
@@ -922,6 +925,9 @@ export default function AuthedApp({ session, profile }: AuthedAppProps) {
   const [showDropConfirm, setShowDropConfirm] = useState(false);
   const [showDropReason, setShowDropReason] = useState(false);
   const [dropReason, setDropReason] = useState("");
+  const [dropMessage, setDropMessage] = useState("");
+  const [dropLoading, setDropLoading] = useState(false);
+  const dropInFlightRef = useRef(false);
   const [dropTargetId, setDropTargetId] = useState<string | null>(null);
   const [dropTargetShiftContext, setDropTargetShiftContext] = useState<{
     shift_instance_id: number | null;
@@ -1090,6 +1096,8 @@ export default function AuthedApp({ session, profile }: AuthedAppProps) {
   const baseDocumentTitleRef = useRef<string>("CKC Volunteers");
   const displayProfile = profileOverride ? { ...profile, ...profileOverride } : profile;
   const isAdminAccount = profile?.role === "Admin";
+  const isInactiveVolunteer = !isAdminAccount && Boolean(profile?.volunteer_inactive_at);
+  const showInactiveShiftNotice = isInactiveVolunteer || takeShiftInactiveNotice;
   const profileActivityAvailable = profile?.volunteer_inactive_at !== undefined;
   const volunteerActivityAvailable = directoryActivityAvailable ?? profileActivityAvailable;
   const canManageVolunteerLeadStatus =
@@ -1445,12 +1453,13 @@ export default function AuthedApp({ session, profile }: AuthedAppProps) {
     }, 340);
   }, [showTakeShiftPrompt]);
 
-  const openTakeShiftPrompt = useCallback(() => {
+  const openTakeShiftPrompt = useCallback((inactiveNotice = false) => {
     if (takeShiftCloseTimerRef.current !== null) {
       window.clearTimeout(takeShiftCloseTimerRef.current);
       takeShiftCloseTimerRef.current = null;
     }
     setIsTakeShiftClosing(false);
+    setTakeShiftInactiveNotice(inactiveNotice);
     setShowTakeShiftPrompt(true);
   }, []);
 
@@ -2200,7 +2209,10 @@ export default function AuthedApp({ session, profile }: AuthedAppProps) {
     setAppointmentsLoading(false);
   }, [instanceShifts]);
 
-  const ensureShiftInstance = useCallback(async (shift: ShiftInstance) => {
+  const ensureShiftInstance = useCallback(async (
+    shift: ShiftInstance,
+    onError: (message: string) => void = setAssignmentsMessage,
+  ) => {
     const syncVisibleShiftToRealInstance = (realInstanceId: number) => {
       setInstanceShifts((previous) =>
         previous.map((item) => {
@@ -2233,7 +2245,7 @@ export default function AuthedApp({ session, profile }: AuthedAppProps) {
       .maybeSingle();
 
     if (existingError) {
-      setAssignmentsMessage(existingError.message);
+      onError(existingError.message);
       return null;
     }
     if (existing?.id) {
@@ -2253,7 +2265,7 @@ export default function AuthedApp({ session, profile }: AuthedAppProps) {
       .single();
 
     if (createError || !created?.id) {
-      setAssignmentsMessage(createError?.message ?? "Unable to open this shift yet.");
+      onError(createError?.message ?? "Unable to open this shift yet.");
       return null;
     }
 
@@ -4721,7 +4733,17 @@ export default function AuthedApp({ session, profile }: AuthedAppProps) {
       .sort(compareAppointmentsByTime);
 
     const handleOpenVolunteerSlot = async () => {
-      const resolvedInstanceId = await ensureShiftInstance(shift);
+      setShiftSlotError(null);
+      if (isInactiveVolunteer) {
+        openTakeShiftPrompt(true);
+        return;
+      }
+
+      const showError = (message: string) => setShiftSlotError({ shiftId: shift.id, message });
+      const resolvedInstanceId = await ensureShiftInstance(shift, showError).catch((error: unknown) => {
+        showError(error instanceof Error ? error.message : "Unable to open this shift yet.");
+        return null;
+      });
       if (!resolvedInstanceId) return;
       setActiveShiftInstanceId(resolvedInstanceId);
 
@@ -4820,6 +4842,9 @@ export default function AuthedApp({ session, profile }: AuthedAppProps) {
         </div>
         {calendarViewMode === "volunteers" ? (
           <div className="shift-assignment-list">
+            {shiftSlotError?.shiftId === shift.id ? (
+              <div className="error-banner" role="alert">{shiftSlotError.message}</div>
+            ) : null}
             {mobileAppointmentsShiftId === shift.instanceId ? (
               <div className="shift-appointments-inline">
                 {appointmentsForShift.length === 0 ? (
@@ -4968,15 +4993,14 @@ export default function AuthedApp({ session, profile }: AuthedAppProps) {
                       return;
                     }
 
-                    const resolvedInstanceId = await ensureShiftInstance(shift);
-                    if (!resolvedInstanceId) return;
-                    setActiveShiftInstanceId(resolvedInstanceId);
-
                     if (assignment.volunteer?.id === session.user.id && !isAdminAccount) {
+                      setDropReason("");
+                      setDropMessage("");
                       setDropTargetId(assignment.id);
                       setDropTargetShiftContext({
-                        shift_instance_id: resolvedInstanceId,
+                        shift_instance_id: assignment.shift_instance_id ?? shift.instanceId,
                         starts_at: shift.start.toISOString(),
+                        shift_date: getDateKey(shift.start),
                         title: shift.title,
                       });
                       setShowDropConfirm(true);
@@ -5151,6 +5175,7 @@ export default function AuthedApp({ session, profile }: AuthedAppProps) {
   };
 
   const handleConfirmTakeShift = async () => {
+    if (takeShiftInFlightRef.current || showInactiveShiftNotice) return;
     if (!activeShiftInstanceId) {
       setTakeShiftMessage("Shift instance not found.");
       return;
@@ -5170,6 +5195,7 @@ export default function AuthedApp({ session, profile }: AuthedAppProps) {
       setTakeShiftMessage("You are already on this shift!");
       return;
     }
+    takeShiftInFlightRef.current = true;
     setTakeShiftLoading(true);
     setTakeShiftMessage("");
 
@@ -5177,62 +5203,69 @@ export default function AuthedApp({ session, profile }: AuthedAppProps) {
     const nextStatus = takeShiftMode === "join" ? "active" : "pending";
     const requestedAt = new Date().toISOString();
 
-    const { data: previousAssignments, error: previousAssignmentError } = await supabase
-      .from("shift_assignments")
-      .select("id, status")
-      .eq("shift_instance_id", activeShiftInstanceId)
-      .eq("volunteer_id", session.user.id)
-      .limit(1);
-
-    if (previousAssignmentError) {
-      setTakeShiftMessage(previousAssignmentError.message);
-      setTakeShiftLoading(false);
-      return;
-    }
-
-    const previousAssignment = previousAssignments?.[0] ?? null;
-    if (previousAssignment && previousAssignment.status !== "dropped") {
-      setTakeShiftMessage("You are already on this shift!");
-      setTakeShiftLoading(false);
-      return;
-    }
-
-    const saveResult = previousAssignment?.status === "dropped"
-      ? await supabase
+    let requestedAssignmentId: string;
+    try {
+      const { data: previousAssignments, error: previousAssignmentError } = await assignmentRequest((signal) =>
+        supabase
           .from("shift_assignments")
-          .update({
-            status: nextStatus,
-            assignment_role: assignmentRole,
-            dropped_at: null,
-            dropped_reason: null,
-            created_at: requestedAt,
-          })
-          .eq("id", previousAssignment.id)
+          .select("id, status")
+          .eq("shift_instance_id", activeShiftInstanceId)
+          .eq("volunteer_id", session.user.id)
+          .abortSignal(signal)
+          .limit(1),
+      );
+      if (previousAssignmentError) throw new Error(previousAssignmentError.message);
+
+      const previousAssignment = previousAssignments?.[0];
+      if (previousAssignment && previousAssignment.status !== "dropped") {
+        setTakeShiftMessage("You are already on this shift!");
+        refreshShiftViewsInBackground();
+        return;
+      }
+
+      const assignmentChanges = {
+        status: nextStatus,
+        assignment_role: assignmentRole,
+        dropped_at: null,
+        dropped_reason: null,
+        created_at: requestedAt,
+      };
+      const { data: savedAssignments, error } = await assignmentRequest((signal) =>
+        (previousAssignment
+          ? supabase
+              .from("shift_assignments")
+              .update(assignmentChanges)
+              .eq("id", previousAssignment.id)
+              .eq("volunteer_id", session.user.id)
+              .eq("status", "dropped")
+          : supabase.from("shift_assignments").insert({
+              ...assignmentChanges,
+              shift_instance_id: activeShiftInstanceId,
+              volunteer_id: session.user.id,
+            }))
           .select("id")
-      : await supabase
-          .from("shift_assignments")
-          .insert({
-            shift_instance_id: activeShiftInstanceId,
-            volunteer_id: session.user.id,
-            status: nextStatus,
-            assignment_role: assignmentRole,
-            dropped_at: null,
-            dropped_reason: null,
-            created_at: requestedAt,
-          })
-          .select("id");
-    const { data: savedAssignments, error } = saveResult;
-
-    if (error) {
-      setTakeShiftMessage(error.message);
-      setTakeShiftLoading(false);
+          .abortSignal(signal),
+      );
+      if (error?.code === "23514" && error.message === "Reactivate this volunteer before assigning them a shift.") {
+        openTakeShiftPrompt(true);
+        return;
+      }
+      if (error) throw new Error(error.message);
+      if (!savedAssignments?.[0]?.id) {
+        setTakeShiftMessage("The signup could not be confirmed. Refresh the shift before trying again.");
+        return;
+      }
+      requestedAssignmentId = savedAssignments[0].id;
+    } catch (error) {
+      setTakeShiftMessage(error instanceof Error ? error.message : "Unable to sign up for this shift.");
       return;
+    } finally {
+      takeShiftInFlightRef.current = false;
+      setTakeShiftLoading(false);
     }
 
     closeTakeShiftPrompt();
-    setTakeShiftLoading(false);
     const requestedShift = instanceShifts.find((shift) => shift.instanceId === activeShiftInstanceId);
-    const requestedAssignmentId = Array.isArray(savedAssignments) ? (savedAssignments[0]?.id ?? null) : null;
     const optimisticShiftInstance =
       requestedShift && activeShiftInstanceId
         ? {
@@ -5247,7 +5280,7 @@ export default function AuthedApp({ session, profile }: AuthedAppProps) {
           }
         : null;
 
-    if (optimisticShiftInstance && requestedAssignmentId) {
+    if (optimisticShiftInstance) {
       addWeekAssignmentLocally({
         id: requestedAssignmentId,
         shift_instance_id: optimisticShiftInstance.id,
@@ -5290,95 +5323,86 @@ export default function AuthedApp({ session, profile }: AuthedAppProps) {
       }
     }
 
-    if (takeShiftMode === "request") {
-      const volunteerName =
-        displayProfile?.preferred_name ||
-        displayProfile?.full_name ||
-        session.user.email ||
-        "A volunteer";
-      const focusDateUrl =
-        requestedShift ? `/?focusDate=${getDateKey(startOfDay(requestedShift.start))}` : "/";
-      const requestNotificationsUrl = "/?view=notifications";
-      const focusNotificationsUrl = requestedAssignmentId
-        ? `/?view=notifications&focusAssignmentId=${requestedAssignmentId}`
-        : requestNotificationsUrl;
-      const approveActionUrl = requestedAssignmentId
-        ? `/?view=notifications&notificationAction=approve&assignmentId=${requestedAssignmentId}&focusAssignmentId=${requestedAssignmentId}`
-        : requestNotificationsUrl;
-      const denyActionUrl = requestedAssignmentId
-        ? `/?view=notifications&notificationAction=deny&assignmentId=${requestedAssignmentId}&focusAssignmentId=${requestedAssignmentId}`
-        : requestNotificationsUrl;
-      await sendAdminPush({
-        title: "Shift request",
-        body: `${volunteerName} Requested to Join (${formatShortShiftRequestLabel({
-          starts_at: requestedShift?.start?.toISOString(),
-          title: requestedShift?.title,
-        })})`,
-        url: focusDateUrl,
-        actions: requestedAssignmentId
-          ? [
-              { action: "approve-request", title: "Approve" },
-              { action: "deny-request", title: "Deny" },
-            ]
-          : undefined,
-        data: requestedAssignmentId
-          ? {
-              notification_kind: "pending_shift_request",
-              assignment_id: String(requestedAssignmentId),
-              approve_url: approveActionUrl,
-              deny_url: denyActionUrl,
-            }
-          : undefined,
-      });
-      void fetchNotificationsRef.current();
-    } else if (nextStatus === "active" && profile?.role === "Regular Volunteer") {
-      const volunteerName =
-        displayProfile?.preferred_name ||
-        displayProfile?.full_name ||
-        session.user.email ||
-        "A volunteer";
-      const shiftAddedBody = formatShiftAddedNotificationLabel(
-        requestedShift
-          ? {
-              starts_at: requestedShift.start.toISOString(),
-              title: requestedShift.title,
-            }
-          : null,
-      );
-      const shiftUpdateEventError = await recordShiftUpdateNotificationEvent({
-        eventType: "added",
-        actorId: session.user.id,
-        targetUserId: session.user.id,
-        shiftInstanceId: activeShiftInstanceId,
-        title: `${volunteerName} added`,
-        body: shiftAddedBody,
-        volunteerName,
-        volunteerRole: profile.role,
-      });
-      const adminPushError = await sendAdminPush({
-        title: `${volunteerName} added`,
-        body: shiftAddedBody,
-      });
-      const leadNotifyError = await notifyLeadsOnShiftInstance({
-        shiftInstanceId: activeShiftInstanceId,
-        excludeVolunteerIds: [session.user.id],
-        title: `${volunteerName} added`,
-        body: shiftAddedBody,
-        notificationType: "shift_added",
-      });
-      const notificationErrors = [
-        shiftUpdateEventError ? `notification center event failed: ${shiftUpdateEventError}` : null,
-        adminPushError ? `admin notification failed: ${adminPushError}` : null,
-        leadNotifyError,
-      ].filter((value): value is string => Boolean(value));
-      if (notificationErrors.length > 0) {
-        setTakeShiftMessage(`Joined shift, but ${notificationErrors.join(" | ")}`);
-      }
-      void fetchNotificationsRef.current();
-    }
-
+    setAssignmentNotice(nextStatus === "pending" ? "Shift request sent." : "You joined the shift.");
     setShiftInstancesRefreshToken((value) => value + 1);
     refreshShiftViewsInBackground();
+
+    void (async () => {
+      if (takeShiftMode === "request") {
+        const volunteerName =
+          displayProfile?.preferred_name ||
+          displayProfile?.full_name ||
+          session.user.email ||
+          "A volunteer";
+        const focusDateUrl =
+          requestedShift ? `/?focusDate=${getDateKey(startOfDay(requestedShift.start))}` : "/";
+        const approveActionUrl = `/?view=notifications&notificationAction=approve&assignmentId=${requestedAssignmentId}&focusAssignmentId=${requestedAssignmentId}`;
+        const denyActionUrl = `/?view=notifications&notificationAction=deny&assignmentId=${requestedAssignmentId}&focusAssignmentId=${requestedAssignmentId}`;
+        await sendAdminPush({
+          title: "Shift request",
+          body: `${volunteerName} Requested to Join (${formatShortShiftRequestLabel({
+            starts_at: requestedShift?.start?.toISOString(),
+            title: requestedShift?.title,
+          })})`,
+          url: focusDateUrl,
+          actions: [
+            { action: "approve-request", title: "Approve" },
+            { action: "deny-request", title: "Deny" },
+          ],
+          data: {
+            notification_kind: "pending_shift_request",
+            assignment_id: requestedAssignmentId,
+            approve_url: approveActionUrl,
+            deny_url: denyActionUrl,
+          },
+        });
+        void fetchNotificationsRef.current();
+      } else if (nextStatus === "active" && profile?.role === "Regular Volunteer") {
+        const volunteerName =
+          displayProfile?.preferred_name ||
+          displayProfile?.full_name ||
+          session.user.email ||
+          "A volunteer";
+        const shiftAddedBody = formatShiftAddedNotificationLabel(
+          requestedShift
+            ? {
+                starts_at: requestedShift.start.toISOString(),
+                title: requestedShift.title,
+              }
+            : null,
+        );
+        const shiftUpdateEventError = await recordShiftUpdateNotificationEvent({
+          eventType: "added",
+          actorId: session.user.id,
+          targetUserId: session.user.id,
+          shiftInstanceId: activeShiftInstanceId,
+          title: `${volunteerName} added`,
+          body: shiftAddedBody,
+          volunteerName,
+          volunteerRole: profile.role,
+        });
+        const adminPushError = await sendAdminPush({
+          title: `${volunteerName} added`,
+          body: shiftAddedBody,
+        });
+        const leadNotifyError = await notifyLeadsOnShiftInstance({
+          shiftInstanceId: activeShiftInstanceId,
+          excludeVolunteerIds: [session.user.id],
+          title: `${volunteerName} added`,
+          body: shiftAddedBody,
+          notificationType: "shift_added",
+        });
+        const notificationErrors = [
+          shiftUpdateEventError ? `notification center event failed: ${shiftUpdateEventError}` : null,
+          adminPushError ? `admin notification failed: ${adminPushError}` : null,
+          leadNotifyError,
+        ].filter((value): value is string => Boolean(value));
+        if (notificationErrors.length > 0) {
+          console.warn("Shift signup notification failed", notificationErrors);
+        }
+        void fetchNotificationsRef.current();
+      }
+    })().catch((error: unknown) => console.warn("Shift signup notification failed", error));
   };
 
   const handleAssignmentNotesSave = async () => {
@@ -6502,99 +6526,122 @@ export default function AuthedApp({ session, profile }: AuthedAppProps) {
   };
 
   const handleDropShift = async () => {
-    if (!dropTargetId) return;
-    const targetAssignment = assignments.find((assignment) => assignment.id === dropTargetId);
+    if (!dropTargetId || dropInFlightRef.current) return;
+    const isVolunteerDrop = !isAdminAccount;
+    const calendarAssignment = dropTargetShiftContext?.shift_instance_id != null
+      ? weekAssignments[dropTargetShiftContext.shift_instance_id]?.find((assignment) => assignment.id === dropTargetId)
+      : undefined;
+    const targetAssignment = assignments.find((assignment) => assignment.id === dropTargetId) ?? calendarAssignment;
+    const targetShift = targetAssignment?.shift_instance ?? dropTargetShiftContext;
     const targetShiftInstanceId =
       targetAssignment?.shift_instance?.id ?? dropTargetShiftContext?.shift_instance_id ?? null;
-    if (profile?.role !== "Admin") {
-      const targetDay = getShiftDayStart(
-        targetAssignment?.shift_instance ?? dropTargetShiftContext ?? undefined,
-      );
-      if (targetDay && targetDay.getTime() < todayStartMs) {
-        setAssignmentsMessage("Past shifts are locked and can no longer be changed.");
-        setShowDropConfirm(false);
-        setShowDropReason(false);
-        setDropTargetId(null);
-        setDropTargetShiftContext(null);
-        return;
+    const targetDay = getShiftDayStart(targetShift);
+    if (isVolunteerDrop && targetDay && targetDay.getTime() < todayStartMs) {
+      setDropMessage("Past shifts are locked and can no longer be changed.");
+      return;
+    }
+
+    const reason = dropReason.trim();
+    if (isVolunteerDrop && !reason) {
+      setDropMessage("Please add a drop reason.");
+      return;
+    }
+
+    dropInFlightRef.current = true;
+    setDropLoading(true);
+    setDropMessage("");
+
+    let updated = false;
+    try {
+      const { data, error } = await assignmentRequest((signal) => supabase
+        .from("shift_assignments")
+        .update({
+          status: "dropped",
+          dropped_at: new Date().toISOString(),
+          dropped_reason: isVolunteerDrop ? `${SELF_DROP_REASON_PREFIX} ${reason}` : ADMIN_REMOVAL_REASON,
+        })
+        .eq("id", dropTargetId)
+        .eq("volunteer_id", session.user.id)
+        .neq("status", "dropped")
+        .select("id")
+        .abortSignal(signal)
+        .maybeSingle());
+      if (error) throw new Error(error.message);
+      updated = Boolean(data?.id);
+
+      // A retry can find the row already dropped after a lost response.
+      if (!updated) {
+        const { data: existing, error: readError } = await assignmentRequest((signal) => supabase
+          .from("shift_assignments")
+          .select("status")
+          .eq("id", dropTargetId)
+          .eq("volunteer_id", session.user.id)
+          .abortSignal(signal)
+          .maybeSingle());
+        if (readError) throw new Error(readError.message);
+        if (existing?.status !== "dropped") {
+          setDropMessage("The drop could not be confirmed. Refresh your shifts before trying again.");
+          return;
+        }
       }
-    }
-    if (profile?.role !== "Admin" && !dropReason.trim()) {
-      setAssignmentsMessage("Please add a drop reason.");
+    } catch (error) {
+      setDropMessage(error instanceof Error ? error.message : "Unable to drop this shift.");
       return;
-    }
-    setAssignmentsLoading(true);
-    setAssignmentsMessage("");
-
-    const { error } = await supabase
-      .from("shift_assignments")
-      .update({
-        status: "dropped",
-        dropped_at: new Date().toISOString(),
-        dropped_reason:
-          profile?.role === "Admin"
-            ? ADMIN_REMOVAL_REASON
-            : `${SELF_DROP_REASON_PREFIX} ${dropReason.trim()}`,
-      })
-      .eq("id", dropTargetId);
-
-    if (error) {
-      setAssignmentsMessage(error.message);
-      setAssignmentsLoading(false);
-      return;
+    } finally {
+      dropInFlightRef.current = false;
+      setDropLoading(false);
     }
 
     setShowDropReason(false);
     setShowDropConfirm(false);
     setDropTargetId(null);
-    const actorName =
-      displayProfile?.preferred_name || displayProfile?.full_name || session.user.email || "A volunteer";
-    const isVolunteerDrop = profile?.role !== "Admin";
-    const dropNotificationErrors: string[] = [];
-    const droppedShiftLabel = formatDroppedShiftNotificationLabel(
-      targetAssignment?.shift_instance ?? dropTargetShiftContext,
-    );
-    const adminPushError = await sendAdminPush({
-      title: "Shift Dropped",
-      body: `${actorName}\n${droppedShiftLabel}`,
-    });
-    if (adminPushError) {
-      dropNotificationErrors.push(`admin notification failed: ${adminPushError}`);
-    }
-    if (isVolunteerDrop && targetShiftInstanceId) {
-      const shiftUpdateEventError = await recordShiftUpdateNotificationEvent({
-        eventType: "dropped",
-        actorId: session.user.id,
-        targetUserId: session.user.id,
-        shiftInstanceId: targetShiftInstanceId,
-        title: "Shift Dropped",
-        body: `${actorName}\n${droppedShiftLabel}`,
-        volunteerName: actorName,
-        volunteerRole: displayProfile?.role ?? null,
-      });
-      if (shiftUpdateEventError) {
-        dropNotificationErrors.push(`notification center event failed: ${shiftUpdateEventError}`);
-      }
-      const leadNotifyError = await notifyLeadsOnShiftInstance({
-        shiftInstanceId: targetShiftInstanceId,
-        excludeVolunteerIds: [session.user.id],
-        title: "Shift Dropped",
-        body: `${actorName}\n${droppedShiftLabel}`,
-        notificationType: "shift_dropped",
-      });
-      if (leadNotifyError) {
-        dropNotificationErrors.push(leadNotifyError);
-      }
-    }
-    if (dropNotificationErrors.length > 0) {
-      setAssignmentsMessage(`Shift Dropped, But ${dropNotificationErrors.join(" | ")}`);
-    }
     setDropReason("");
     setDropTargetShiftContext(null);
-
     removeAssignmentLocally(dropTargetId, getPersonalShiftKeyForAssignment(targetAssignment));
+    setAssignmentNotice("Shift dropped.");
     refreshShiftViewsInBackground();
-    setAssignmentsLoading(false);
+
+    if (updated) void (async () => {
+      const actorName =
+        displayProfile?.preferred_name || displayProfile?.full_name || session.user.email || "A volunteer";
+      const dropNotificationErrors: string[] = [];
+      const droppedShiftLabel = formatDroppedShiftNotificationLabel(targetShift);
+      const adminPushError = await sendAdminPush({
+        title: "Shift Dropped",
+        body: `${actorName}\n${droppedShiftLabel}`,
+      });
+      if (adminPushError) {
+        dropNotificationErrors.push(`admin notification failed: ${adminPushError}`);
+      }
+      if (isVolunteerDrop && targetShiftInstanceId) {
+        const shiftUpdateEventError = await recordShiftUpdateNotificationEvent({
+          eventType: "dropped",
+          actorId: session.user.id,
+          targetUserId: session.user.id,
+          shiftInstanceId: targetShiftInstanceId,
+          title: "Shift Dropped",
+          body: `${actorName}\n${droppedShiftLabel}`,
+          volunteerName: actorName,
+          volunteerRole: displayProfile?.role ?? null,
+        });
+        if (shiftUpdateEventError) {
+          dropNotificationErrors.push(`notification center event failed: ${shiftUpdateEventError}`);
+        }
+        const leadNotifyError = await notifyLeadsOnShiftInstance({
+          shiftInstanceId: targetShiftInstanceId,
+          excludeVolunteerIds: [session.user.id],
+          title: "Shift Dropped",
+          body: `${actorName}\n${droppedShiftLabel}`,
+          notificationType: "shift_dropped",
+        });
+        if (leadNotifyError) {
+          dropNotificationErrors.push(leadNotifyError);
+        }
+      }
+      if (dropNotificationErrors.length > 0) {
+        console.warn("Shift drop notification failed", dropNotificationErrors);
+      }
+    })().catch((error: unknown) => console.warn("Shift drop notification failed", error));
   };
 
   useEffect(() => {
@@ -7345,6 +7392,8 @@ export default function AuthedApp({ session, profile }: AuthedAppProps) {
     if (event.target !== event.currentTarget) return;
     if (showAssignVolunteer && (assignInFlightRef.current || assignOtherLoading)) return;
     if (showRemovePrompt && removeLoading) return;
+    if ((showDropConfirm || showDropReason) && dropInFlightRef.current) return;
+    if (showTakeShiftPrompt && takeShiftInFlightRef.current) return;
     setShowMyShifts(false);
     setShowWeekGlance(false);
     setShowMonthDayDetails(false);
@@ -8325,6 +8374,8 @@ export default function AuthedApp({ session, profile }: AuthedAppProps) {
                           disabled={isPastShift}
                           onClick={() => {
                             if (isPastShift) return;
+                            setDropReason("");
+                            setDropMessage("");
                             setDropTargetId(assignment.id);
                             setDropTargetShiftContext({
                               shift_instance_id: shift.id ?? null,
@@ -8949,65 +9000,93 @@ export default function AuthedApp({ session, profile }: AuthedAppProps) {
       ) : null}
 
       {showTakeShiftPrompt ? (
-        <div className="modal-backdrop" role="dialog" aria-modal="true" onClick={handleModalBackdropClick}>
+        <div
+          className="modal-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="take-shift-title"
+          onClick={(event) => {
+            if (!showInactiveShiftNotice) handleModalBackdropClick(event);
+            else if (event.target === event.currentTarget) closeTakeShiftPrompt();
+          }}
+          onKeyDown={(event) => {
+            if (event.key === "Escape" && showInactiveShiftNotice) closeTakeShiftPrompt();
+          }}
+        >
           <div className={`modal-panel take-shift-panel ${isTakeShiftClosing ? "is-closing" : ""}`}>
             <div className="modal-header">
               <div>
-                <p className="modal-eyebrow">Confirm</p>
-                <h3 className="modal-title">
-                  {takeShiftMode === "join" ? "Join Shift?" : "Take Shift?"}
+                {showInactiveShiftNotice ? null : <p className="modal-eyebrow">Confirm</p>}
+                <h3 className="modal-title" id="take-shift-title">
+                  {showInactiveShiftNotice
+                    ? "Volunteer account inactive"
+                    : takeShiftMode === "join"
+                      ? "Join Shift?"
+                      : "Take Shift?"}
                 </h3>
               </div>
               <button
                 className="modal-close"
                 type="button"
-                onClick={() => closeTakeShiftPrompt()}
+                onClick={closeTakeShiftPrompt}
+                disabled={takeShiftLoading}
+                aria-label="Close shift prompt"
               >
                 <X size={22} strokeWidth={2.4} aria-hidden="true" />
               </button>
             </div>
             <div className="modal-body">
               <p className="modal-text">
-                {takeShiftMode === "join"
-                  ? "Would you like to join this shift?"
-                  : "Would you like to take this shift? This will reserve the spot for you."}
+                {showInactiveShiftNotice
+                  ? "Our records indicate you have not volunteered in 3 weeks or more, to become an active volunteer again please contact Victoria at 970-485-5211."
+                  : takeShiftMode === "join"
+                    ? "Would you like to join this shift?"
+                    : "Would you like to take this shift? This will reserve the spot for you."}
               </p>
-              {takeShiftMessage ? (
+              {!showInactiveShiftNotice && takeShiftMessage ? (
                 <div className="error-banner">{takeShiftMessage}</div>
               ) : null}
               <div className="modal-actions">
-                <button
-                  className="nav-button"
-                  type="button"
-                  onClick={() => closeTakeShiftPrompt()}
-                  disabled={takeShiftLoading}
-                  aria-label="No"
-                  title="No"
-                >
-                  <X size={18} strokeWidth={2.4} aria-hidden="true" />
-                </button>
-                <button
-                  className="account-button"
-                  type="button"
-                  onClick={handleConfirmTakeShift}
-                  disabled={takeShiftLoading}
-                  aria-label={
-                    takeShiftLoading
-                      ? "Saving"
-                      : takeShiftMode === "join"
-                        ? "Join shift"
-                        : "Request to be added"
-                  }
-                  title={
-                    takeShiftLoading
-                      ? "Saving"
-                      : takeShiftMode === "join"
-                        ? "Join shift"
-                        : "Request to be added"
-                  }
-                >
-                  <Check size={18} strokeWidth={2.4} aria-hidden="true" />
-                </button>
+                {showInactiveShiftNotice ? (
+                  <button className="account-button" type="button" onClick={closeTakeShiftPrompt} autoFocus>
+                    Close
+                  </button>
+                ) : (
+                  <>
+                    <button
+                      className="nav-button"
+                      type="button"
+                      onClick={closeTakeShiftPrompt}
+                      disabled={takeShiftLoading}
+                      aria-label="No"
+                      title="No"
+                    >
+                      <X size={18} strokeWidth={2.4} aria-hidden="true" />
+                    </button>
+                    <button
+                      className="account-button"
+                      type="button"
+                      onClick={handleConfirmTakeShift}
+                      disabled={takeShiftLoading}
+                      aria-label={
+                        takeShiftLoading
+                          ? "Saving"
+                          : takeShiftMode === "join"
+                            ? "Join shift"
+                            : "Request to be added"
+                      }
+                      title={
+                        takeShiftLoading
+                          ? "Saving"
+                          : takeShiftMode === "join"
+                            ? "Join shift"
+                            : "Request to be added"
+                      }
+                    >
+                      <Check size={18} strokeWidth={2.4} aria-hidden="true" />
+                    </button>
+                  </>
+                )}
               </div>
             </div>
           </div>
@@ -9846,16 +9925,19 @@ export default function AuthedApp({ session, profile }: AuthedAppProps) {
                 className="modal-close"
                 type="button"
                 onClick={() => setShowDropConfirm(false)}
+                disabled={dropLoading}
               >
                 <X size={22} strokeWidth={2.4} aria-hidden="true" />
               </button>
             </div>
             <div className="modal-body">
+              {dropMessage ? <div className="error-banner" role="alert">{dropMessage}</div> : null}
               <div className="modal-actions">
                 <button
                   className="nav-button"
                   type="button"
                   onClick={() => setShowDropConfirm(false)}
+                  disabled={dropLoading}
                   aria-label="No"
                   title="No"
                 >
@@ -9864,11 +9946,12 @@ export default function AuthedApp({ session, profile }: AuthedAppProps) {
                 <button
                   className="account-button"
                   type="button"
+                  disabled={dropLoading}
                   onClick={() => {
-                    setShowDropConfirm(false);
-                    if (profile?.role === "Admin") {
-                      handleDropShift();
+                    if (isAdminAccount) {
+                      void handleDropShift();
                     } else {
+                      setShowDropConfirm(false);
                       setShowDropReason(true);
                     }
                   }}
@@ -9895,17 +9978,20 @@ export default function AuthedApp({ session, profile }: AuthedAppProps) {
                 className="modal-close"
                 type="button"
                 onClick={() => setShowDropReason(false)}
+                disabled={dropLoading}
               >
                 <X size={22} strokeWidth={2.4} aria-hidden="true" />
               </button>
             </div>
             <div className="modal-body">
+              {dropMessage ? <div className="error-banner" role="alert">{dropMessage}</div> : null}
               <label className="form-field">
                 <span className="form-label">Reason</span>
                 <textarea
                   className="form-input form-textarea"
                   rows={3}
                   value={dropReason}
+                  disabled={dropLoading}
                   onChange={(event) => setDropReason(event.target.value)}
                 />
               </label>
@@ -9914,6 +10000,7 @@ export default function AuthedApp({ session, profile }: AuthedAppProps) {
                   className="nav-button"
                   type="button"
                   onClick={() => setShowDropReason(false)}
+                  disabled={dropLoading}
                   aria-label="No"
                   title="No"
                 >
@@ -9923,6 +10010,7 @@ export default function AuthedApp({ session, profile }: AuthedAppProps) {
                   className="account-button"
                   type="button"
                   onClick={handleDropShift}
+                  disabled={dropLoading}
                   aria-label="Submit drop"
                   title="Submit drop"
                 >
